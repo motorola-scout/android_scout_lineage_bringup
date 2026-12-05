@@ -61,8 +61,20 @@ Fixed in the device tree; listed so the reasons are not lost.
 | 29 | scoutdropd | Route rules re-added (EEXIST) every 5 s | Android names table 97 `local_network` in `ip rule show`; match either | owly `7dc582e` |
 | 30 | AWDL driver | Hooks stay active and `awdlmon0` remains after stop | `awdl_ctl` freq 0 + flags 0 = explicit off; monitor netdev removed from a work item | driver `fcd631b`, hub patch 0012 |
 | 31 | scoutdropd | Receive fails with EROFS | Owly's identity lives in `$XDG_STATE_HOME`; HOME is `/` for root, unset for init; pin to the daemon state dir | owly `f9dd1fc` |
-| 32 | scoutdropd | Failed receive leaves an empty inbox directory | open | — |
-| 33 | scoutdropd | `.md` arrives as `application/octet-stream` | open (UTI → MIME table) | — |
-| 34 | Scout Drop | Mac only listens after a BLE advert; advert dies on Bluetooth toggle | open: daemon should own the advert | — |
+| 32 | scoutdropd | Receive sessions leave empty inbox directories | Remove the session inbox when the session ends, if empty | owly `9ce99fe` |
+| 33 | ScoutDrop app | `.md` and other UTI-only types saved as `application/octet-stream` | Use the extension's MIME type when the sender's is missing or generic | app `1139aef` |
+| 34 | ScoutDrop app | Mac only listens after a BLE advert; advert died on Bluetooth toggle | Restart the advert when Bluetooth comes back on; one live advert at a time | app `07e82e1` |
 | 35 | ScoutDrop app | First 20261205 build boot-looped: system_server `IllegalStateException: Signature\|privileged permissions not in privileged permission allowlist ... SCHEDULE_EXACT_ALARM` | `prebuilt_etc` installed the permission files without `.xml` (needs `filename_from_src: true`), and the allowlist lacked `SCHEDULE_EXACT_ALARM` | app `fe050b9` |
 | 36 | scoutdropd | ROM service crash-looped (`init.svc.scoutdropd=restarting`) | Defaults still pointed at the superseded vendor layout; system_ext defaults + explicit `--config/--override` in the rc | owly `ebaedc9`, device `ac469f0` |
+| 37 | sepolicy | App can't reach the daemon socket (`write` denied although allowed) | App is `platform_app:s0:c512,c768`; mark the socket `mlstrustedobject` and daemon `mlstrustedsubject` | device `a70e4ac` |
+| 38 | scoutdropd | App gets ECONNREFUSED; daemon spins at ~90% CPU | init binds the service socket but leaves `listen()` to the service; call it, back off on accept errors | owly `5e54a45` |
+| 39 | scoutdropd | App always rejected | `/proc` is `hidepid=invisible`; read peer groups with `SO_PEERGROUPS` | owly `5e54a45` |
+| 40 | init / sepolicy | Radio exits at once (`/dev/tun` EACCES); AWDL routes never installed, so nothing sent over AWDL reached the Mac | `vpn` group; tun_socket, sysfs net/phy, `/proc/sys/net` writes, hostname; dontaudit ip's netns read | device `37a7a97` |
+| 41 | scoutdropd | Every send fails with EACCES after `/Discover` | bionic drops init's `TMPDIR` from AT_SECURE processes; owly's tempfile fell back to `/data/local/tmp`. Set `TMPDIR` per child | owly `9ce99fe` |
+| 42 | scoutdropd | After a daemon restart with the radio up, every start fails ("p2p0 is not in client mode") | Tear down a stale GO/AWDL state at startup | owly `9ce99fe` |
+| 43 | ScoutDrop app | Browse finds nothing / send fails "no AWDL peer answered /Discover" | A Mac listens ~1 min after a *new* advert: restart it every 20 s while picking, and 4 s before sending; target the AWDL MAC | app `63dd402` |
+| 44 | ScoutDrop app | Content under the action bar; alarm button never hides; status stale; raw stats JSON | Edge-to-edge insets; permission check on resume; 2 s status poll; readable stats; Bluetooth prompt | app `4907338`, `bb420e9` |
+
+Known limitations (not bugs in our code): a Mac whose display is asleep doesn't answer AirDrop at all; in shared
+mode the phone doesn't receive the Mac's multicast mDNS queries, but the Mac accepts the phone's unsolicited
+announcements, so discovery still works.
