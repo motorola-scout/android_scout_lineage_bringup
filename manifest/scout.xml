@@ -21,13 +21,23 @@
   <project path="hardware/mediatek" name="LineageOS/android_hardware_mediatek" remote="github" revision="lineage-24.0" />
   <project path="hardware/motorola" name="LineageOS/android_hardware_motorola" remote="github" revision="lineage-24.0" />
 
-  <!-- Patched platform repos (same commits as patches/lineage-24.0/) -->
+  <!-- Patched Scout platform repos -->
   <remove-project name="LineageOS/android_frameworks_av" />
   <project path="frameworks/av" name="android_frameworks_av" remote="scout" revision="lineage-24.0-scout-20261205" />
   <remove-project name="LineageOS/android_frameworks_base" />
-  <project path="frameworks/base" name="android_frameworks_base" remote="scout" revision="lineage-24.0-scout-20261205" />
+  <project path="frameworks/base" name="android_frameworks_base" remote="scout" revision="lineage-24.0-scout-integrity" />
   <remove-project name="LineageOS/android_packages_apps_Launcher3" />
   <project path="packages/apps/Launcher3" name="android_packages_apps_Launcher3" remote="scout" revision="lineage-24.0-scout-20261205" />
+
+  <!-- Play Integrity and appcompat integration -->
+  <remove-project name="LineageOS/android_system_core" />
+  <project path="system/core" name="android_system_core" remote="scout" revision="lineage-24.0-scout-integrity" />
+  <remove-project name="LineageOS/android_packages_apps_Settings" />
+  <project path="packages/apps/Settings" name="android_packages_apps_Settings" remote="scout" revision="lineage-24.0-scout-integrity" />
+  <remove-project name="LineageOS/android_device_lineage_sepolicy" />
+  <project path="device/lineage/sepolicy" name="android_device_lineage_sepolicy" remote="scout" revision="lineage-24.0-scout-integrity" />
+  <remove-project name="LineageOS/android_vendor_lineage" />
+  <project path="vendor/lineage" name="android_vendor_lineage" remote="scout" revision="lineage-24.0-scout-integrity" />
 
   <!-- Scout Drop (AirDrop-compatible sharing); built only with SCOUT_SCOUTDROP=true.
        Daemon/driver sources: motorola-scout/owly (branch scoutdrop) and
