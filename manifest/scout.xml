@@ -18,7 +18,7 @@
 
   <!-- Shared LineageOS MediaTek / Motorola repos (same as lyriq) -->
   <project path="device/mediatek/sepolicy_vndr" name="LineageOS/android_device_mediatek_sepolicy_vndr" remote="github" revision="lineage-24.0" />
-  <project path="hardware/mediatek" name="LineageOS/android_hardware_mediatek" remote="github" revision="lineage-24.0" />
+  <project path="hardware/mediatek" name="android_hardware_mediatek" remote="scout" revision="lineage-24.0-scout-integrity" />
   <project path="hardware/motorola" name="LineageOS/android_hardware_motorola" remote="github" revision="lineage-24.0" />
 
   <!-- Patched Scout platform repos -->
