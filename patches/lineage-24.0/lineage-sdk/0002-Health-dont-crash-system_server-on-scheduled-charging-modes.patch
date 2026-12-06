@@ -1,0 +1,109 @@
+From c8fc3df6e791f15f13ba30af61b47958e14e36fe Mon Sep 17 00:00:00 2001
+From: Bhupendra Sharma <BhupendraSharma-eng@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 05:27:44 +0000
+Subject: [PATCH] Health: dont crash system_server on scheduled charging modes
+ with limit-only HALs
+
+Change-Id: I49c14bb83bb591aad3f78205a17e9b24f062e29b
+---
+ .../health/ChargingControlController.java     | 11 ++++++++
+ .../ccprovider/ChargingControlProvider.java   |  6 +++--
+ .../internal/health/ccprovider/Limit.java     | 25 +++++++++++++++++++
+ 3 files changed, 40 insertions(+), 2 deletions(-)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java b/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java
+index b6a99ef..b9bdd7f 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java
+@@ -422,6 +422,17 @@ public class ChargingControlController extends LineageHealthFeature {
+ 
+         mCurrentProvider.enable();
+ 
++        try {
++            updateProvider(mode, limit);
++        } catch (RuntimeException e) {
++            // A provider that cannot handle the stored mode must not crash system_server.
++            Log.e(TAG, "Charging control update failed for mode " + mode, e);
++            mCurrentProvider.disable();
++            mChargingNotification.cancel();
++        }
++    }
++
++    private void updateProvider(int mode, int limit) {
+         if (mode == MODE_LIMIT) {
+             if (mCurrentProvider.update(mBatteryPct, limit)) {
+                 mChargingNotification.post(limit, mBatteryPct >= limit);
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/ChargingControlProvider.java b/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/ChargingControlProvider.java
+index abdad46..194f501 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/ChargingControlProvider.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/ChargingControlProvider.java
+@@ -86,7 +86,8 @@ public abstract class ChargingControlProvider {
+      * @return Whether a notification should be posted
+      */
+     protected boolean onBatteryChanged(float currentPct, int targetPct) {
+-        throw new RuntimeException("Unsupported operation");
++        Log.e(TAG, getClass().getSimpleName() + " does not support limit mode");
++        return false;
+     }
+ 
+     /**
+@@ -104,7 +105,8 @@ public abstract class ChargingControlProvider {
+      */
+     protected boolean onBatteryChanged(float batteryPct, long startTime, long targetTime,
+             int configMode) {
+-        throw new RuntimeException("Unsupported operation");
++        Log.e(TAG, getClass().getSimpleName() + " does not support scheduled modes");
++        return false;
+     }
+ 
+     /**
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/Limit.java b/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/Limit.java
+index fdc98a4..ad49caa 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/Limit.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/Limit.java
+@@ -10,10 +10,13 @@ import static lineageos.health.HealthInterface.MODE_LIMIT;
+ import static lineageos.health.HealthInterface.MODE_MANUAL;
+ 
+ import android.content.Context;
++import android.text.format.DateUtils;
+ import android.util.Log;
+ 
+ import org.lineageos.platform.internal.R;
+ 
++import lineageos.providers.LineageSettings;
++
+ import vendor.lineage.health.ChargingControlSupportedMode;
+ import vendor.lineage.health.ChargingLimitInfo;
+ import vendor.lineage.health.IChargingControl;
+@@ -42,6 +45,28 @@ public class Limit extends ChargingControlProvider {
+         return setChargingLimit(targetPct);
+     }
+ 
++    /**
++     * Scheduled modes on limit-only hardware: inside the window, hold the battery at the
++     * configured limit, then let it charge to full for the last {@link #TOP_UP_MS} before the
++     * target time; outside the window charge normally.
++     */
++    @Override
++    protected boolean onBatteryChanged(float batteryPct, long startTime, long targetTime,
++            int configMode) {
++        if (configMode != MODE_AUTO && configMode != MODE_MANUAL) {
++            Log.e(TAG, "onBatteryChanged called with unsupported mode: " + configMode);
++            return false;
++        }
++        final long now = System.currentTimeMillis();
++        final boolean hold = now >= startTime && now < targetTime - TOP_UP_MS;
++        final int limit = hold ? LineageSettings.System.getInt(mContext.getContentResolver(),
++                LineageSettings.System.CHARGING_CONTROL_LIMIT, 80) : 100;
++        Log.i(TAG, "Scheduled limit: " + limit + " (battery " + batteryPct + ")");
++        return setChargingLimit(Math.max(1, Math.min(100, limit)));
++    }
++
++    private static final long TOP_UP_MS = DateUtils.HOUR_IN_MILLIS;
++
+     @Override
+     protected void onEnabled() {
+         onReset();
+-- 
+2.43.0
+
