@@ -64,7 +64,10 @@ flashed images. The integrated candidate still needs a signed build and hardware
 6. Retain USB DAC multichannel spatialization and the shared 48 kHz preference.
    Recheck TWISTURA after calls and reconnects for stale 8 kHz routing.
    Preserve direct playback and microphone capture. Keep the 60 ms stereo
-   predictor and conditional DD+ QMF pose forwarding. Test AAC and other
+   predictor and conditional DD+ QMF pose forwarding. The stereo DAP pose is
+   screen-relative: confirm the center returns after a still hold, the image
+   follows a phone turn, and a quiet buds stream restarts without a toggle.
+   Test AAC and other
    Bluetooth routes separately. Verify active decoder input and exclude
    double tracking before claiming native Apple Music tracking.
 7. Verify both Noto 3D Emoji 3.054 fonts in `system/fonts` against the vendor

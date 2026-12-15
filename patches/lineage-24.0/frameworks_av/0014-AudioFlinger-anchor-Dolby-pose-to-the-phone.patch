@@ -1,0 +1,707 @@
+From 420cc13ad875cde4767cdf323e1ae430c65f13bb Mon Sep 17 00:00:00 2001
+From: Scout Bringup <scout@localhost>
+Date: Tue, 15 Dec 2026 13:21:33 +0000
+Subject: [PATCH] AudioFlinger: anchor Dolby pose to the phone
+
+Forward a screen-relative pose to Dolby instead of the buds' absolute
+orientation, recenter after the head rests, and restart a stale head sensor.
+
+---
+ services/audioflinger/DapPoseForwarder.cpp | 226 ++++++++++++--
+ services/audioflinger/DapStage.h           | 325 +++++++++++++++++++++
+ 2 files changed, 523 insertions(+), 28 deletions(-)
+ create mode 100644 services/audioflinger/DapStage.h
+
+diff --git a/services/audioflinger/DapPoseForwarder.cpp b/services/audioflinger/DapPoseForwarder.cpp
+index e33e36c..b752e3f 100644
+--- a/services/audioflinger/DapPoseForwarder.cpp
++++ b/services/audioflinger/DapPoseForwarder.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include "DapPoseForwarder.h"
+ #include "DapPrediction.h"
++#include "DapStage.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -32,6 +33,7 @@
+ 
+ #include <android-base/stringprintf.h>
+ #include <cutils/properties.h>
++#include <log/log.h>
+ #include <media/QuaternionUtil.h>
+ #include <media/SensorPoseProvider.h>
+ #include <sensor/SensorManager.h>
+@@ -47,8 +49,21 @@ constexpr auto kDefaultSamplePeriod = 20ms;
+ constexpr auto kMinimumRotationInterval = 10ms;
+ constexpr auto kActivePollPeriod = 20ms;
+ constexpr auto kProbePeriod = 250ms;
++constexpr auto kStallLogPeriod = 10s;
+ constexpr char kSensorClient[] = "headtracker";
+ 
++int64_t toNs(std::chrono::steady_clock::time_point time) {
++    return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
++}
++
++dap::Quat toDap(const Eigen::Quaternionf& rotation) {
++    return {rotation.w(), rotation.x(), rotation.y(), rotation.z()};
++}
++
++Eigen::Quaternionf fromDap(dap::Quat rotation) {
++    return Eigen::Quaternionf(rotation.w, rotation.x, rotation.y, rotation.z);
++}
++
+ int32_t findHeadSensor(const std::string& address) {
+     // Same Bluetooth UUID layout used by SpatializerHelper and the dynamic sensor HAL.
+     std::array<uint8_t, 16> uuid{};
+@@ -79,6 +94,17 @@ int32_t findHeadSensor(const std::string& address) {
+     return match;
+ }
+ 
++// The phone's rotation vector is already registered on Scout (mtk rot_vec and
++// the AOSP fusion sensor). No device-tree overlay is required.
++int32_t findScreenSensor() {
++    if (!property_get_bool("sys.audio.dap_screen_anchor", true)) {
++        return SensorPoseProvider::INVALID_HANDLE;
++    }
++    auto& manager = SensorManager::getInstanceForPackage(String16(kSensorClient));
++    const Sensor* sensor = manager.getDefaultSensor(ASENSOR_TYPE_ROTATION_VECTOR);
++    return sensor != nullptr ? sensor->getHandle() : SensorPoseProvider::INVALID_HANDLE;
++}
++
+ } // namespace
+ 
+ class DapPoseForwarder::Worker : private SensorPoseProvider::Listener {
+@@ -99,10 +125,12 @@ public:
+         return base::StringPrintf(
+                 "DAP head tracking: output=%d sensor=%d start_0x200=%u stop_0x200=%u"
+                 " recenter_0x204=%u rotation_0x203=%u last_error=%d"
+-                " event_driven=%d requested_sensor_period_ms=%d prediction_ms=%d predicted=%u\n",
++                " event_driven=%d requested_sensor_period_ms=%d prediction_ms=%d predicted=%u"
++                " screen=%d anchored=%d stage_events=%u stale_restarts=%u\n",
+                 mOutput.load(), mSensor.load(), mStarts.load(), mStops.load(), mRecenters.load(),
+                 mRotations.load(), mLastError.load(), mEventDriven,
+-                static_cast<int>(mSensorPeriod.count()), mPredictionMs.load(), mPredicted.load());
++                static_cast<int>(mSensorPeriod.count()), mPredictionMs.load(), mPredicted.load(),
++                mScreen.load(), mAnchored.load(), mStageEvents.load(), mStaleRestarts.load());
+     }
+ 
+ private:
+@@ -110,15 +138,29 @@ private:
+                 const std::optional<media::Twist3f>& twist, bool isNewReference) override {
+         const auto rotation = pose.rotation();
+         if (!rotation.coeffs().allFinite()) return;
++        const int32_t screen = mScreen.load();
++        const int32_t head = mSensor.load();
++        const bool isScreen = screen != SensorPoseProvider::INVALID_HANDLE && handle == screen
++                && handle != head;
++        if (handle != head && !isScreen) return;
+         {
+             std::lock_guard lock(mMutex);
+-            if (handle != mSensor.load()) return;
+-            ATRACE_NAME("DAP head pose received");
+-            // Keep the newest sample and carry a discontinuity across overwritten samples.
+-            mRotation = rotation;
+-            mReceived = std::chrono::steady_clock::now();
+-            mVelocity = twist ? twist->rotationalVelocity() : Eigen::Vector3f::Zero().eval();
+-            mRecenter |= isNewReference;
++            if (isScreen) {
++                ATRACE_NAME("DAP screen pose received");
++                mScreenPose = rotation;
++                mScreenAt = std::chrono::steady_clock::now();
++                mScreenDisc |= isNewReference;
++                mScreenValid = true;
++                mScreenPending = true;
++            } else {
++                ATRACE_NAME("DAP head pose received");
++                // Keep the newest sample and carry a discontinuity across overwritten samples.
++                mRotation = rotation;
++                mReceived = std::chrono::steady_clock::now();
++                mVelocity = twist ? twist->rotationalVelocity() : Eigen::Vector3f::Zero().eval();
++                mRecenter |= isNewReference;
++                mSawHead = true;
++            }
+         }
+         if (mEventDriven) mWake.notify_one();
+     }
+@@ -137,15 +179,31 @@ private:
+ 
+     void stop() {
+         if (!mTarget) return;
+-        // The provider joins its callback thread. Do not hold the mailbox mutex here.
+-        mProvider.reset();
++        // Invalidate handles before the provider joins its callback thread.
+         mSensor = SensorPoseProvider::INVALID_HANDLE;
++        mScreen = SensorPoseProvider::INVALID_HANDLE;
++        mProvider.reset();
+         mOutput = AUDIO_IO_HANDLE_NONE;
+         send(kEnable, int32_t{0}, mStops);
+         mTarget.reset();
++        mStage.reset();
++        mHaveLastHead = false;
++        mActiveSince = {};
++        mLastRestart = {};
+         std::lock_guard lock(mMutex);
+         mRotation.reset();
+         mRecenter = true;
++        mSawHead = false;
++        mScreenValid = false;
++        mScreenPending = false;
++        mScreenDisc = false;
++    }
++
++    void configureStage() {
++        mStage.setDisplayDegrees(property_get_int32("sys.audio.dap_display_rotation", 0));
++        const int windowMs = std::clamp(property_get_int32("sys.audio.dap_recenter_ms", 6000),
++                                         1500, 15000);
++        mStage.setStillWindowNs(static_cast<int64_t>(windowMs) * 1'000'000);
+     }
+ 
+     void start(const Target& target, int32_t sensor) {
+@@ -160,6 +218,9 @@ private:
+             mProvider.reset();
+             return;
+         }
++        mStage.reset();
++        configureStage();
++        mActiveSince = std::chrono::steady_clock::now();
+         mSensor = sensor;
+         if (!mProvider->startSensor(sensor, mSensorPeriod)
+                 && (mSensorPeriod == kDefaultSamplePeriod
+@@ -168,34 +229,111 @@ private:
+             stop();
+             return;
+         }
++        const int32_t screen = findScreenSensor();
++        if (screen != SensorPoseProvider::INVALID_HANDLE && screen != sensor) {
++            mScreen = screen;
++            if (!mProvider->startSensor(screen, mSensorPeriod)) {
++                mScreen = SensorPoseProvider::INVALID_HANDLE;
++                ALOGI("DAP head stage: screen rotation vector unavailable");
++            }
++        }
+         mOutput = target.output;
+     }
+ 
++    // The buds HAL stops delivering while dumpsys still shows the client
++    // enabled. Toggling head tracking is DynamicSensorHal enable(0)/enable(1);
++    // restarting this subscription is the same recovery, without turning Dolby
++    // head tracking off.
++    void restartHeadSensor(std::chrono::steady_clock::time_point now) {
++        const int32_t sensor = mSensor.load();
++        if (!mProvider || sensor == SensorPoseProvider::INVALID_HANDLE) return;
++        mLastRestart = now;
++        if (mLastStallLog.time_since_epoch().count() == 0 || now - mLastStallLog >= kStallLogPeriod) {
++            ALOGI("DAP head pose stale; restarting head sensor %d", sensor);
++            mLastStallLog = now;
++        }
++        mProvider->stopSensor(sensor);
++        const bool started = mProvider->startSensor(sensor, mSensorPeriod)
++                || (mSensorPeriod != kDefaultSamplePeriod
++                        && mProvider->startSensor(sensor, kDefaultSamplePeriod));
++        if (!started) {
++            mLastError = INVALID_OPERATION;
++            // stopSensor already ran. Drop the session so the discovery loop
++            // subscribes again instead of leaving the head tracker disabled.
++            ALOGI("DAP head pose stale; sensor restart failed");
++            stop();
++            return;
++        }
++        ++mStaleRestarts;
++        std::lock_guard lock(mMutex);
++        mRecenter = true;
++    }
++
+     bool forwardSample(std::chrono::steady_clock::time_point& nextRotation) {
+         std::optional<Eigen::Quaternionf> rotation;
+-        Eigen::Vector3f velocity;
+-        std::chrono::steady_clock::time_point received;
+-        bool recenter;
++        Eigen::Vector3f velocity = Eigen::Vector3f::Zero();
++        std::chrono::steady_clock::time_point received{};
++        bool recenter = false;
++        bool screenPending = false;
++        bool screenValid = false;
++        bool screenDisc = false;
++        Eigen::Quaternionf screenPose = Eigen::Quaternionf::Identity();
++        std::chrono::steady_clock::time_point screenAt{};
+         {
+             std::lock_guard lock(mMutex);
+-            rotation = std::exchange(mRotation, std::nullopt);
+-            velocity = mVelocity;
+-            received = mReceived;
+-            recenter = mRecenter;
+-            if (rotation) mRecenter = false;
++            if (mRotation) {
++                rotation = std::exchange(mRotation, std::nullopt);
++                velocity = mVelocity;
++                received = mReceived;
++                recenter = mRecenter;
++                mRecenter = false;
++            }
++            screenPending = mScreenPending;
++            mScreenPending = false;
++            screenValid = mScreenValid;
++            if (mScreenValid) {
++                screenPose = mScreenPose;
++                screenDisc = std::exchange(mScreenDisc, false);
++                screenAt = mScreenAt;
++            }
++        }
++        if (!rotation && !screenPending) return true;
++        if (rotation) {
++            mLastHead = *rotation;
++            mLastVelocity = velocity;
++            mLastReceived = received;
++            mHaveLastHead = true;
+         }
+-        if (!rotation) return true;
++        if (screenValid) mStage.noteScreen(toNs(screenAt), toDap(screenPose), screenDisc);
++        if (!mHaveLastHead) return true;
++
++        const auto sampleTime = rotation ? mLastReceived : screenAt;
++        const auto update = mStage.onHead(toNs(sampleTime), toDap(mLastHead), recenter);
++        if (update.event != nullptr) {
++            ++mStageEvents;
++            ALOGI("DAP head stage %s error_deg=%.1f anchored=%d", update.event, update.eventDegrees,
++                  update.anchored ? 1 : 0);
++        }
++        mAnchored = update.anchored ? 1 : 0;
++
+         // Bound command traffic when the sensor stack delivers several reports together.
+         nextRotation = std::chrono::steady_clock::now() + kMinimumRotationInterval;
+-        if (recenter && !send(kRecenter, int32_t{1}, mRecenters)) return false;
++        if ((recenter || update.referenceReset) && !send(kRecenter, int32_t{1}, mRecenters)) {
++            return false;
++        }
+         ATRACE_NAME("DAP head pose sent");
++        Eigen::Quaternionf command = fromDap(update.stageToHead);
+         const int ms = mPredictionMs.load();
+-        if (ms > 0 && !recenter && std::chrono::steady_clock::now() - received < 30ms) {
+-            const auto predicted = dap::predict(*rotation, velocity, ms);
+-            if (predicted.coeffs() != rotation->coeffs()) ++mPredicted;
+-            rotation = predicted;
++        const bool freshHead = rotation.has_value()
++                && std::chrono::steady_clock::now() - mLastReceived < 30ms;
++        // Prediction is a per-sample lead. Skip it while the stage is slewing
++        // back to center so the lead cannot fight the recenter.
++        if (ms > 0 && freshHead && !recenter && !update.referenceReset && !update.slewing) {
++            const auto predicted = dap::predict(command, mLastVelocity, ms);
++            if (predicted.coeffs() != command.coeffs()) ++mPredicted;
++            command = predicted;
+         }
+-        const auto v = media::quaternionToRotationVector(*rotation);
++        const auto v = media::quaternionToRotationVector(command);
+         if (!v.allFinite()) return true;
+         return send(kRotation, std::array{v.x(), v.y(), v.z()}, mRotations);
+     }
+@@ -209,9 +347,9 @@ private:
+                 const bool wakeForPose = mEventDriven && mTarget.has_value();
+                 mWake.wait_for(lock, mTarget ? kActivePollPeriod : kProbePeriod,
+                               [this, wakeForPose] {
+-                    return mQuit || (wakeForPose && mRotation.has_value());
++                    return mQuit || (wakeForPose && (mRotation.has_value() || mScreenPending));
+                 });
+-                if (wakeForPose && mRotation) {
++                if (wakeForPose && (mRotation || mScreenPending)) {
+                     mWake.wait_until(lock, nextRotation, [this] { return mQuit; });
+                 }
+                 if (mQuit) break;
+@@ -229,6 +367,7 @@ private:
+                 // Read only during existing discovery checks, never on the mixer thread.
+                 mPredictionMs = std::clamp<int>(
+                         property_get_int32("sys.audio.dap_prediction_ms", 0), 0, 80);
++                if (mTarget) configureStage();
+                 const int32_t sensor = findHeadSensor(target->address);
+                 if (sensor != mSensor.load()) stop();
+                 if (sensor != SensorPoseProvider::INVALID_HANDLE && !mTarget
+@@ -237,6 +376,19 @@ private:
+                 }
+             }
+             if (mTarget && !forwardSample(nextRotation)) stop();
++            if (!mTarget) continue;
++
++            bool sawHead = false;
++            std::chrono::steady_clock::time_point received{};
++            {
++                std::lock_guard lock(mMutex);
++                sawHead = mSawHead;
++                received = mReceived;
++            }
++            const auto decision = dap::considerStall(toNs(now), toNs(mActiveSince),
++                                                     sawHead ? toNs(received) : 0,
++                                                     toNs(mLastRestart));
++            if (decision.restart) restartHeadSensor(now);
+         }
+         stop();
+     }
+@@ -248,17 +400,35 @@ private:
+                     == 10 ? 10ms : kDefaultSamplePeriod;
+     std::optional<Target> mTarget;
+     std::unique_ptr<SensorPoseProvider> mProvider;
++    dap::HeadStage mStage;
+     std::atomic<audio_io_handle_t> mOutput{AUDIO_IO_HANDLE_NONE};
+     std::atomic<int32_t> mSensor{SensorPoseProvider::INVALID_HANDLE};
++    std::atomic<int32_t> mScreen{SensorPoseProvider::INVALID_HANDLE};
+     std::atomic<unsigned> mStarts{0}, mStops{0}, mRecenters{0}, mRotations{0};
+     std::atomic<status_t> mLastError{OK};
++    std::atomic<int> mAnchored{0};
++    std::atomic<unsigned> mStageEvents{0};
++    std::atomic<unsigned> mStaleRestarts{0};
+     std::mutex mMutex;
+     std::condition_variable mWake;
+     bool mQuit = false;
+     bool mRecenter = true;
++    bool mSawHead = false;
++    bool mScreenValid = false;
++    bool mScreenPending = false;
++    bool mScreenDisc = false;
+     std::optional<Eigen::Quaternionf> mRotation;
++    Eigen::Quaternionf mScreenPose = Eigen::Quaternionf::Identity();
+     Eigen::Vector3f mVelocity = Eigen::Vector3f::Zero();
++    Eigen::Quaternionf mLastHead = Eigen::Quaternionf::Identity();
++    Eigen::Vector3f mLastVelocity = Eigen::Vector3f::Zero();
+     std::chrono::steady_clock::time_point mReceived{};
++    std::chrono::steady_clock::time_point mLastReceived{};
++    std::chrono::steady_clock::time_point mScreenAt{};
++    std::chrono::steady_clock::time_point mActiveSince{};
++    std::chrono::steady_clock::time_point mLastRestart{};
++    std::chrono::steady_clock::time_point mLastStallLog{};
++    bool mHaveLastHead = false;
+     std::atomic<int> mPredictionMs{0};
+     std::atomic<unsigned> mPredicted{0};
+     std::thread mThread;
+diff --git a/services/audioflinger/DapStage.h b/services/audioflinger/DapStage.h
+new file mode 100644
+index 0000000..2bf99e8
+--- /dev/null
++++ b/services/audioflinger/DapStage.h
+@@ -0,0 +1,325 @@
++// SPDX-License-Identifier: Apache-2.0
++// Screen-relative pose for the stereo Dolby path.
++//
++// SensorPoseProvider already delivers both poses in the libheadtracking frame
++// (the screen sample includes that provider's rotateX(-pi/2) adaptation).
++// Dolby parameter 0x203 consumes the same absolute rotation vector as the
++// head-tracker sample. HeadTrackingProcessor::getHeadToStagePose() is the
++// inverse of that convention (headToStage = screenToHead.inverse() when the
++// stage sits on the screen), so the value forwarded to Dolby is screenToHead:
++// inverse(biased screen) * biased head.
++//
++// The product and the bias recenter are the ones in ScreenHeadFusion and
++// PoseBias. Two differences are required on this route. SpatializerPoseController
++// is not running while Dolby owns tracking, and HeadTrackingProcessor recenters
++// the head whenever the screen is moving, which locks the stage to the world.
++// Both biases recenter together only after the relative pose has been still, so
++// a phone turn moves the stage on the next sample and a buds-only yaw walk is
++// removed once the head rests.
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <deque>
++
++namespace android::dap {
++
++inline constexpr float kPi = 3.14159265358979323846f;
++
++struct Quat {
++    float w = 1.f;
++    float x = 0.f;
++    float y = 0.f;
++    float z = 0.f;
++
++    static Quat axisAngle(float ax, float ay, float az, float radians) {
++        const float half = 0.5f * radians;
++        const float s = std::sin(half);
++        return Quat{std::cos(half), ax * s, ay * s, az * s}.normalized();
++    }
++
++    static Quat yaw(float radians) { return axisAngle(0.f, 0.f, 1.f, radians); }
++
++    static Quat rotateY(float radians) { return axisAngle(0.f, 1.f, 0.f, radians); }
++
++    Quat operator*(Quat o) const {
++        return {w * o.w - x * o.x - y * o.y - z * o.z, w * o.x + x * o.w + y * o.z - z * o.y,
++                w * o.y - x * o.z + y * o.w + z * o.x, w * o.z + x * o.y - y * o.x + z * o.w};
++    }
++
++    Quat conjugate() const { return {w, -x, -y, -z}; }
++
++    Quat normalized() const {
++        const float n = std::sqrt(w * w + x * x + y * y + z * z);
++        if (n < 1e-8f) return {};
++        Quat q{w / n, x / n, y / n, z / n};
++        if (q.w < 0.f) {
++            q.w = -q.w;
++            q.x = -q.x;
++            q.y = -q.y;
++            q.z = -q.z;
++        }
++        return q;
++    }
++
++    float angularDistance(Quat o) const {
++        const Quat a = normalized();
++        const Quat b = o.normalized();
++        float d = std::abs(a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z);
++        d = std::min(1.f, d);
++        return 2.f * std::acos(d);
++    }
++
++    float degreesFromIdentity() const { return angularDistance(Quat{}) * (180.f / kPi); }
++};
++
++struct StageUpdate {
++    Quat stageToHead;
++    // Sensor reference changed. The caller sends 0x204. Stillness correction
++    // does not: it slews the absolute pose Dolby already treats as orientation.
++    bool referenceReset = false;
++    bool anchored = false;
++    bool slewing = false;
++    // Null unless this sample should be logged.
++    const char* event = nullptr;
++    float eventDegrees = 0.f;
++};
++
++struct StallDecision {
++    bool stale = false;
++    bool restart = false;
++};
++
++inline constexpr int64_t kPoseStaleNs = 500'000'000;
++inline constexpr int64_t kPoseRestartCooldownNs = 2'000'000'000;
++
++// Quiet pose stream while the session is still active. lastSampleNs == 0 keeps
++// a grace period from activeSinceNs. Restarts are at most one every two seconds.
++inline StallDecision considerStall(int64_t nowNs, int64_t activeSinceNs, int64_t lastSampleNs,
++                                   int64_t lastRestartNs) {
++    if (activeSinceNs <= 0 || nowNs < activeSinceNs) return {};
++    const int64_t reference = lastSampleNs > 0 ? lastSampleNs : activeSinceNs;
++    if (nowNs - reference < kPoseStaleNs) return {};
++    const bool cooled = lastRestartNs <= 0 || nowNs - lastRestartNs >= kPoseRestartCooldownNs;
++    return {true, cooled};
++}
++
++class HeadStage {
++public:
++    static constexpr int64_t kDefaultStillNs = 6'000'000'000;
++    static constexpr float kStillRadians = 10.5f * kPi / 180.f;
++    static constexpr float kSlewRadPerSec = 0.8f;
++    static constexpr int64_t kScreenFreshNs = 500'000'000;
++    static constexpr int64_t kMaxSlewStepNs = 100'000'000;
++    static constexpr int64_t kMinStillNs = 1'500'000'000;
++    static constexpr int64_t kMaxStillNs = 15'000'000'000;
++
++    void reset() { *this = HeadStage{}; }
++
++    void setDisplayDegrees(int degrees) {
++        if (degrees != 0 && degrees != 90 && degrees != 180 && degrees != 270) return;
++        const float radians = degrees * kPi / 180.f;
++        if (std::abs(radians - mDisplay) < 1e-4f) return;
++        mDisplay = radians;
++        mDisplayChanged = true;
++    }
++
++    void setStillWindowNs(int64_t windowNs) {
++        mStillNs = std::clamp(windowNs, kMinStillNs, kMaxStillNs);
++    }
++
++    void noteScreen(int64_t timestampNs, Quat worldToScreen, bool discontinuity) {
++        mScreen = worldToScreen.normalized();
++        mScreenTimeNs = timestampNs;
++        mHaveScreen = true;
++        if (discontinuity) mScreenBiasValid = false;
++    }
++
++    void forgetScreen() {
++        mHaveScreen = false;
++        mScreenBiasValid = false;
++    }
++
++    StageUpdate onHead(int64_t timestampNs, Quat worldToHead, bool discontinuity) {
++        mHead = worldToHead.normalized();
++        StageUpdate update;
++
++        if (!mHeadBiasValid || discontinuity) {
++            const float error = mHaveOutput ? mOutput.degreesFromIdentity() : 0.f;
++            recenterHead();
++            // The buds' world frame just changed. The phone bias was estimated
++            // in the old frame and is relatched from the next screen sample.
++            if (discontinuity) mScreenBiasValid = false;
++            mArmed = false;
++            mWindow.clear();
++            if (discontinuity && mHaveOutput) {
++                update.referenceReset = true;
++                update.event = "recenter discontinuity";
++                update.eventDegrees = error;
++                mSlewing = true;
++            }
++        }
++
++        if (screenFresh(timestampNs) && !mScreenBiasValid) recenterScreen();
++
++        const bool fresh = screenFresh(timestampNs);
++        const bool anchored = fresh && mScreenBiasValid;
++        // A dead phone sensor must not swing the stage onto the buds' absolute
++        // yaw. Hold the last fused pose until the screen stream returns.
++        const bool hold = mHaveScreen && !anchored && mHaveOutput;
++        if (update.event == nullptr && mHaveOutput && anchored != mWasAnchored) {
++            update.event = anchored ? "screen anchor acquired" : "screen anchor lost";
++            update.eventDegrees = mOutput.degreesFromIdentity();
++            if (anchored) mSlewing = true;
++        }
++        mWasAnchored = anchored;
++
++        if (mDisplayChanged && mHaveOutput && anchored) {
++            if (update.event == nullptr) update.event = "display rotation";
++            mSlewing = true;
++        }
++        mDisplayChanged = false;
++
++        Quat target = hold ? mOutput : compose(anchored);
++        if (hold) mSlewing = false;
++        if (!hold && mHeadBiasValid && update.event == nullptr &&
++            considerStill(timestampNs, target)) {
++            update.event = "recenter still";
++            update.eventDegrees = target.degreesFromIdentity();
++            recenterHead();
++            if (anchored) recenterScreen();
++            mArmed = false;
++            mWindow.clear();
++            mSlewing = mHaveOutput;
++            target = compose(anchored);
++        }
++
++        const int64_t dt = mHaveOutput ? std::clamp(timestampNs - mLastHeadNs, int64_t{0},
++                                                    kMaxSlewStepNs)
++                                       : 0;
++        if (!mHaveOutput) {
++            mOutput = target;
++            update.event = "recenter start";
++            update.eventDegrees = 0.f;
++            update.referenceReset = true;
++        } else if (mSlewing) {
++            const float maxStep = kSlewRadPerSec * static_cast<float>(dt) * 1e-9f;
++            mOutput = stepToward(mOutput, target, maxStep);
++            if (mOutput.angularDistance(target) < 0.01f) {
++                mOutput = target;
++                mSlewing = false;
++            }
++        } else {
++            mOutput = target;
++        }
++
++        mHaveOutput = true;
++        mLastHeadNs = timestampNs;
++        update.stageToHead = mOutput;
++        update.anchored = anchored;
++        update.slewing = mSlewing;
++        return update;
++    }
++
++private:
++    struct Stamp {
++        int64_t t;
++        Quat q;
++    };
++
++    Quat logicalScreen() const { return (mScreen * Quat::rotateY(-mDisplay)).normalized(); }
++
++    Quat compose(bool anchored) const {
++        const Quat head = (mHeadBias * mHead).normalized();
++        if (!anchored) return head;
++        const Quat screen = (mScreenBias * logicalScreen()).normalized();
++        return (screen.conjugate() * head).normalized();
++    }
++
++    bool screenFresh(int64_t nowNs) const {
++        if (!mHaveScreen) return false;
++        if (mScreenTimeNs > nowNs) return true;
++        return nowNs - mScreenTimeNs <= kScreenFreshNs;
++    }
++
++    void recenterHead() {
++        mHeadBias = mHead.conjugate();
++        mHeadBiasValid = true;
++    }
++
++    void recenterScreen() {
++        if (!mHaveScreen) return;
++        mScreenBias = logicalScreen().conjugate();
++        mScreenBiasValid = true;
++    }
++
++    // Armed only after the relative pose leaves the 10.5 degree deadband, so a
++    // listener who then holds still recenters once instead of every window.
++    bool considerStill(int64_t nowNs, Quat target) {
++        if (!mArmed) {
++            if (target.angularDistance(Quat{}) > kStillRadians) mArmed = true;
++            mWindow.clear();
++            return false;
++        }
++        mWindow.push_back({nowNs, target});
++        while (!mWindow.empty() &&
++               (nowNs - mWindow.front().t > mStillNs || mWindow.size() > 2000)) {
++            mWindow.pop_front();
++        }
++        if (mWindow.size() < 2 || nowNs - mWindow.front().t < mStillNs) return false;
++        for (const auto& sample : mWindow) {
++            if (target.angularDistance(sample.q) > kStillRadians) return false;
++        }
++        return true;
++    }
++
++    static Quat stepToward(Quat from, Quat to, float maxRadians) {
++        from = from.normalized();
++        to = to.normalized();
++        const float angle = from.angularDistance(to);
++        if (!(maxRadians > 0.f) || angle <= maxRadians) return to;
++        return slerp(from, to, maxRadians / angle);
++    }
++
++    static Quat slerp(Quat a, Quat b, float t) {
++        float d = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
++        if (d < 0.f) {
++            b = {-b.w, -b.x, -b.y, -b.z};
++            d = -d;
++        }
++        if (d > 0.9995f) {
++            return Quat{a.w + t * (b.w - a.w), a.x + t * (b.x - a.x), a.y + t * (b.y - a.y),
++                        a.z + t * (b.z - a.z)}
++                    .normalized();
++        }
++        const float theta = std::acos(std::min(1.f, d));
++        const float s = std::sin(theta);
++        const float w1 = std::sin((1.f - t) * theta) / s;
++        const float w2 = std::sin(t * theta) / s;
++        return Quat{w1 * a.w + w2 * b.w, w1 * a.x + w2 * b.x, w1 * a.y + w2 * b.y,
++                    w1 * a.z + w2 * b.z}
++                .normalized();
++    }
++
++    Quat mHead;
++    Quat mScreen;
++    Quat mHeadBias;
++    Quat mScreenBias;
++    Quat mOutput;
++    float mDisplay = 0.f;
++    int64_t mStillNs = kDefaultStillNs;
++    int64_t mScreenTimeNs = 0;
++    int64_t mLastHeadNs = 0;
++    bool mHaveScreen = false;
++    bool mHaveOutput = false;
++    bool mHeadBiasValid = false;
++    bool mScreenBiasValid = false;
++    bool mWasAnchored = false;
++    bool mArmed = false;
++    bool mSlewing = false;
++    bool mDisplayChanged = false;
++    std::deque<Stamp> mWindow;
++};
++
++}  // namespace android::dap
+-- 
+2.43.0
+

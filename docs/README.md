@@ -18,6 +18,7 @@ These records describe the hardware and software present at the time of each tes
 Use the release checklist above for current decisions.
 
 - December 14 · [r33 first boot](evidence/scout-r33-live-20261214.md) and [kernel and UX review](evidence/scout-review-20261214.md)
+- December 15 · [Dolby head-tracking drift and stalls](evidence/dolby-headtracking-20261215.md)
 - December 13 · [Dolby and head tracking](evidence/dolby-headtracking-20261213.md) and [UX experiments](evidence/scout-ux-20261213.md)
 
 ## History
