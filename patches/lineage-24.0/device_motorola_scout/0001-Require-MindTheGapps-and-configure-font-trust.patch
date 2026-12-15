@@ -1,0 +1,108 @@
+diff --git a/device.mk b/device.mk
+index 59c6eec..a2e16be 100644
+--- a/device.mk
++++ b/device.mk
+@@ -290,11 +290,8 @@ PRODUCT_COPY_FILES += \
+ # Moto Camera 5 and its postprocessing engine
+ include $(DEVICE_PATH)/camera/device.mk
+
+-# Google apps (lean MindTheGapps selection). Build with SCOUT_GAPPS=true for the GApps variant.
+-# (Not WITH_GMS: LineageOS uses that to drop its own Dialer/Messaging for a full GMS comms suite.)
+-ifeq ($(SCOUT_GAPPS),true)
++# All Scout builds include the lean Google app set. Keep Lineage Dialer and Messaging.
+ include $(DEVICE_PATH)/gapps.mk
+-endif
+
+ $(call inherit-product, vendor/motorola/scout/scout-vendor.mk)
+
+diff --git a/gapps.mk b/gapps.mk
+index 6d56787..7bcdb21 100644
+--- a/gapps.mk
++++ b/gapps.mk
+@@ -7,7 +7,9 @@
+ # Dropped on purpose (install from Play if wanted): Velvet (Google app), SpeechServicesByGoogle,
+ # talkback, Wellbeing, MarkupGoogle_v2, AndroidAutoStub, GoogleFeedback, PrebuiltExchange3Google.
+
+-ifneq ($(wildcard vendor/gapps/arm64/Android.bp),)
++# Stop during product configuration if the required manifest project is incomplete.
++$(foreach bp,vendor/gapps/arm64/Android.bp vendor/gapps/common/Android.bp vendor/gapps/overlay/GmsOverlay/Android.bp,\
++    $(if $(wildcard $(bp)),,$(error Scout requires $(bp). Sync vendor/gapps from the Scout manifest)))
+
+ PRODUCT_SOONG_NAMESPACES += \
+     vendor/gapps/arm64 \
+@@ -26,7 +28,9 @@ PRODUCT_PACKAGES += \
+     libjni_latinimegoogle \
+     com.google.android.dialer.support
+
+-# Permissions, sysconfig, init and overlays the above need
++# Permissions, sysconfig, init and overlays the above need.
++# gms_fsverity_cert.der is installed under /product, but FontManager trusts only
++# config_fontManagerServiceCerts. ScoutGmsFontCertOverlay adds that one certificate.
+ PRODUCT_PACKAGES += \
+     allowed_apex_com.google.android.gmssystem.xml \
+     com.google.android.dialer.support.xml \
+@@ -35,6 +39,7 @@ PRODUCT_PACKAGES += \
+     default-permissions-mtg.xml \
+     gapps.rc \
+     gms_fsverity_cert.der \
++    ScoutGmsFontCertOverlay \
+     google-hiddenapi-package-allowlist.xml \
+     google.xml \
+     privapp-permissions-google-product.xml \
+@@ -46,5 +51,3 @@ PRODUCT_PACKAGES += \
+     GmsSettingsProviderOverlay \
+     GmsSetupWizardOverlay \
+     ScoutGoogleSetupWizardOverlay
+-
+-endif
+diff --git a/overlay/ScoutGmsFontCertOverlay/Android.bp b/overlay/ScoutGmsFontCertOverlay/Android.bp
+new file mode 100644
+index 0000000..d2e136e
+--- /dev/null
++++ b/overlay/ScoutGmsFontCertOverlay/Android.bp
+@@ -0,0 +1,9 @@
++//
++// SPDX-FileCopyrightText: The LineageOS Project
++// SPDX-License-Identifier: Apache-2.0
++//
++
++runtime_resource_overlay {
++    name: "ScoutGmsFontCertOverlay",
++    product_specific: true,
++}
+diff --git a/overlay/ScoutGmsFontCertOverlay/AndroidManifest.xml b/overlay/ScoutGmsFontCertOverlay/AndroidManifest.xml
+new file mode 100644
+index 0000000..299a6dc
+--- /dev/null
++++ b/overlay/ScoutGmsFontCertOverlay/AndroidManifest.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-FileCopyrightText: The LineageOS Project
++     SPDX-License-Identifier: Apache-2.0
++-->
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++    package="org.lineageos.scout.overlay.fontcert">
++    <application android:hasCode="false" />
++    <overlay
++        android:targetPackage="android"
++        android:isStatic="true"
++        android:priority="1" />
++</manifest>
+diff --git a/overlay/ScoutGmsFontCertOverlay/res/values/config.xml b/overlay/ScoutGmsFontCertOverlay/res/values/config.xml
+new file mode 100644
+index 0000000..4da4733
+--- /dev/null
++++ b/overlay/ScoutGmsFontCertOverlay/res/values/config.xml
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-FileCopyrightText: The LineageOS Project
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <!-- Userspace PKCS#7 trust anchor for GMS font updates. Signature checks stay on. -->
++    <string-array name="config_fontManagerServiceCerts" translatable="false">
++        <item>/product/etc/security/fsverity/gms_fsverity_cert.der</item>
++    </string-array>
++</resources>

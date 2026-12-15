@@ -9,10 +9,10 @@ Unofficial LineageOS 24.0 · GApps · Android user build · SELinux enforcing
 
 ## 1. Which file do I download?
 
-Download the current GApps OTA zip and `SHA256SUMS` from the same release folder. This
+Download the current Scout OTA zip and `SHA256SUMS` from the same release folder. This
 release includes Google Play services, the Play Store and Setup Wizard. Additional
-GApps packages are unnecessary. Existing Scout GApps users should follow section 4.5.
-Switching from an older vanilla build to GApps requires a clean install.
+GApps packages are unnecessary. For an existing Scout installation with Google apps, follow
+section 4.5. Older installations without Google apps require a clean install.
 
 For a first install, download `boot.img`, `init_boot.img`, `vendor_boot.img`, `dtbo.img`
 and `vbmeta.img` from that same release folder. Check the downloaded files against
@@ -116,7 +116,7 @@ On Windows PowerShell, use the same partition list with a `foreach` loop. Only t
    - Use the Volume keys to select **Recovery mode** in the bootloader menu, then press **Power**.
    - Or, from the computer, run `fastboot reboot recovery`.
 4. In recovery, tap **Factory reset › Format data / factory reset** and confirm. This removes encryption and all data.
-5. Go back, tap **Apply update › Apply from ADB**, then on the computer sideload the GApps OTA zip:
+5. Go back, tap **Apply update › Apply from ADB**, then on the computer sideload the Scout OTA zip:
    ```
    adb sideload lineage-24.0-YYYYMMDD-UNOFFICIAL-scout.zip
    ```
@@ -127,13 +127,13 @@ On Windows PowerShell, use the same partition list with a `foreach` loop. Only t
 
 ### 4.5 Updating to a newer build (keeps your data)
 
-Back up your data. On the previous Scout GApps build, open **Settings › System › Updater**,
-refresh the list, download the newer signed GApps update and tap **Install**. Reboot when
+Back up your data. On the previous Scout build with Google apps, open **Settings › System › Updater**,
+refresh the list, download the newer signed update and tap **Install**. Reboot when
 Updater prompts you. Let the phone finish its first boot and the update finish merging
 before making further boot changes. You can also import the signed zip using Updater’s
 local update option. For an already-rooted phone, see section 5.1.
 
-On the same Scout GApps release channel you can also sideload the signed zip from
+On the same Scout release channel you can also sideload the signed zip from
 Lineage Recovery via **Apply update › Apply from ADB**. Leave formatting and the
 first-install fastboot images for clean installs.
 
@@ -149,7 +149,7 @@ first-install fastboot images for clean installs.
 - **The phone boots back into recovery or the bootloader:** the firmware on the two slots doesn't match. Redo the slot-matching step in 4.3, then reinstall (4.4).
 - **No mobile signal after installing:** the phone is probably on firmware other than A171VCH.41-15, or the two slots don't match. Flash the A171VCH.41-15 firmware to both slots (4.3) and reinstall.
 - **`adb sideload` says "no devices" or "unauthorized":** make sure recovery is showing **Apply from ADB**. On Windows, reinstall the USB drivers.
-- **Recovery signature warning** on an existing Scout GApps install means you should stop and check the OTA, release channel and recovery before proceeding.
+- **Recovery signature warning** on an existing Scout install means you should stop and check the OTA, release channel and recovery before proceeding.
 - For a bug report, include your Scout model, firmware and LineageOS build. Capture `adb bugreport scout-bugreport.zip` from an authorized host and review it for personal information before sharing.
 
 ### 5.1 Optional KernelSU after a successful update

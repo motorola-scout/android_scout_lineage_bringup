@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the Scout user OTA. Use fixbuild.sh for the signed GApps release.
+# Build the Scout user OTA. Use fixbuild.sh for the signed release.
 sudo touch /var/lib/scout-keepalive || exit 1
 trap 'sudo rm -f /var/lib/scout-keepalive' EXIT
 hub=$(cd "$(dirname "$0")/../.." && pwd) || exit 1

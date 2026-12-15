@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the signed GApps user OTA using the existing release key configuration.
+# Build the signed Scout user OTA using the existing release key configuration.
 sudo touch /var/lib/scout-keepalive || exit 1
 trap 'sudo rm -f /var/lib/scout-keepalive' EXIT
 hub=$(cd "$(dirname "$0")/../.." && pwd) || exit 1
@@ -8,7 +8,7 @@ mkdir -p ~/scout_build || exit 1
 export SCOUT_SCOUTDROP=true
 python3 "$hub/tools/prepare_scout.py" "$PWD" --apply || exit 1
 export BUILD_USERNAME=bhupendra BUILD_HOSTNAME=scout-build
-export USE_CCACHE=1 CCACHE_EXEC=/usr/bin/ccache SCOUT_GAPPS=true
+export USE_CCACHE=1 CCACHE_EXEC=/usr/bin/ccache
 unset WITH_ADB_INSECURE SELINUX_IGNORE_NEVERALLOWS
 source build/envsetup.sh && breakfast scout user || exit 1
 if [[ "$(get_build_var TARGET_BUILD_VARIANT)" != user ||

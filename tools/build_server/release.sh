@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the GApps user OTA and stage its matching images for qualification.
+# Build the Scout user OTA and stage its matching images for qualification.
 set -e
 bash "$(dirname "$0")/fixbuild.sh"
 out=${OUT_DIR:-out}

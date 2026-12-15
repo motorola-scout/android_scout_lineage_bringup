@@ -53,7 +53,6 @@ Equivalent build selection for a manual session:
 
 ```sh
 unset WITH_ADB_INSECURE SELINUX_IGNORE_NEVERALLOWS
-export SCOUT_GAPPS=true
 source build/envsetup.sh
 breakfast scout user
 get_build_var TARGET_BUILD_VARIANT  # user

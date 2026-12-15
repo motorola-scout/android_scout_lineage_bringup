@@ -1,0 +1,121 @@
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+index 58eb810..0bd7e54 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+@@ -94,31 +94,8 @@ public class UpdaterService extends Service {
+         mBroadcastReceiver = new BroadcastReceiver() {
+             @Override
+             public void onReceive(Context context, Intent intent) {
+-                String downloadId = intent.getStringExtra(UpdaterController.EXTRA_DOWNLOAD_ID);
+-                if (UpdaterController.ACTION_UPDATE_STATUS.equals(intent.getAction())) {
+-                    Update update = mUpdaterController.getUpdate(downloadId);
+-                    setNotificationTitle(update);
+-                    Bundle extras = new Bundle();
+-                    extras.putString(UpdaterController.EXTRA_DOWNLOAD_ID, downloadId);
+-                    mNotificationBuilder.setExtras(extras);
+-                    handleUpdateStatusChange(update);
+-                } else if (UpdaterController.ACTION_DOWNLOAD_PROGRESS.equals(intent.getAction())) {
+-                    Update update = mUpdaterController.getUpdate(downloadId);
+-                    handleDownloadProgressChange(update);
+-                } else if (UpdaterController.ACTION_INSTALL_PROGRESS.equals(intent.getAction())) {
+-                    Update update = mUpdaterController.getUpdate(downloadId);
+-                    setNotificationTitle(update);
+-                    handleInstallProgress(update);
+-                } else if (UpdaterController.ACTION_UPDATE_REMOVED.equals(intent.getAction())) {
+-                    final boolean isLocalUpdate = Update.LOCAL_ID.equals(downloadId);
+-                    Bundle extras = mNotificationBuilder.getExtras();
+-                    if (!isLocalUpdate && downloadId != null && downloadId.equals(
+-                            extras.getString(UpdaterController.EXTRA_DOWNLOAD_ID))) {
+-                        mNotificationBuilder.setExtras(null);
+-                        Update update = mUpdaterController.getUpdate(downloadId);
+-                        mNotificationManager.cancel(NOTIFICATION_ID);
+-                    }
+-                }
++                onUpdateBroadcast(intent.getAction(),
++                        intent.getStringExtra(UpdaterController.EXTRA_DOWNLOAD_ID));
+             }
+         };
+         IntentFilter intentFilter = new IntentFilter();
+@@ -259,12 +236,81 @@ public class UpdaterService extends Service {
+         }
+     }
+
++    private void onUpdateBroadcast(String action, String downloadId) {
++        if (UpdaterController.ACTION_UPDATE_REMOVED.equals(action)) {
++            dismissNotification(downloadId);
++            return;
++        }
++        // ConcurrentHashMap.get(null) throws, and a missing entry makes
++        // setNotificationTitle read Update.timestamp on null.
++        if (downloadId == null) {
++            Log.w(TAG, "Ignoring " + action + " without a download id");
++            return;
++        }
++        Update update = mUpdaterController.getUpdate(downloadId);
++        if (update == null) {
++            // Refresh, cancellation, or a broadcast that raced removal can
++            // name an id that is no longer in the map. Do not build a
++            // notification or continue status handling, and do not replace
++            // a notification that still belongs to another update.
++            Log.w(TAG, "Ignoring " + action + " for missing update: " + downloadId);
++            return;
++        }
++        if (UpdaterController.ACTION_UPDATE_STATUS.equals(action)) {
++            // An older download can still be in the map after cancellation.
++            // Never retarget or detach a newer foreground notification.
++            if (update.getStatus() == UpdateStatus.DELETED) {
++                String tracked = mNotificationBuilder.getExtras().getString(
++                        UpdaterController.EXTRA_DOWNLOAD_ID);
++                if (tracked != null && !downloadId.equals(tracked)) {
++                    return;
++                }
++            }
++            setNotificationTitle(update);
++            Bundle extras = new Bundle();
++            extras.putString(UpdaterController.EXTRA_DOWNLOAD_ID, downloadId);
++            mNotificationBuilder.setExtras(extras);
++            handleUpdateStatusChange(update);
++        } else if (UpdaterController.ACTION_DOWNLOAD_PROGRESS.equals(action)
++                || UpdaterController.ACTION_INSTALL_PROGRESS.equals(action)) {
++            // A late progress callback can follow cancellation. The entry is
++            // still present when the build remains online, but its progress
++            // must not bring the notification back.
++            if (update.getStatus() == UpdateStatus.DELETED) {
++                Log.w(TAG, "Ignoring " + action + " for deleted update: " + downloadId);
++                return;
++            }
++            if (UpdaterController.ACTION_INSTALL_PROGRESS.equals(action)) {
++                setNotificationTitle(update);
++                handleInstallProgress(update);
++            } else {
++                handleDownloadProgressChange(update);
++            }
++        }
++    }
++
++    private void dismissNotification(String downloadId) {
++        final boolean isLocalUpdate = Update.LOCAL_ID.equals(downloadId);
++        Bundle extras = mNotificationBuilder.getExtras();
++        if (!isLocalUpdate && downloadId != null && downloadId.equals(
++                extras.getString(UpdaterController.EXTRA_DOWNLOAD_ID))) {
++            clearTrackedNotification();
++        }
++    }
++
++    private void clearTrackedNotification() {
++        mNotificationBuilder.setExtras(null);
++        mNotificationBuilder.setProgress(0, 0, false);
++        mNotificationStyle.setSummaryText(null);
++        mNotificationManager.cancel(NOTIFICATION_ID);
++    }
++
+     private void handleUpdateStatusChange(Update update) {
+         switch (update.getStatus()) {
+             case DELETED: {
+                 stopForeground(STOP_FOREGROUND_DETACH);
+                 mNotificationBuilder.setOngoing(false);
+-                mNotificationManager.cancel(NOTIFICATION_ID);
++                clearTrackedNotification();
+                 tryStopSelf();
+                 break;
+             }

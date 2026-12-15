@@ -1,0 +1,296 @@
+diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/ActivityThread.java
+index 44ae616..8779787 100644
+--- a/core/java/android/app/ActivityThread.java
++++ b/core/java/android/app/ActivityThread.java
+@@ -253,6 +253,7 @@ import com.android.internal.os.ApplicationSharedMemory;
+ import com.android.internal.os.BackgroundThread;
+ import com.android.internal.os.BinderCallsStats;
+ import com.android.internal.os.BinderInternal;
++import com.android.internal.os.ContactsProviderFreezeTrace;
+ import com.android.internal.os.DebugStore;
+ import com.android.internal.os.RuntimeInit;
+ import com.android.internal.os.SafeZipPathValidatorCallback;
+@@ -8897,6 +8898,21 @@ public final class ActivityThread extends ClientTransactionHandler
+             if (prc != null) {
+                 incProviderRefLocked(prc, stable);
+             }
++            // A warm Dialer can reuse this binder without asking ActivityManager
++            // again. Rate-limit the evidence that the cache, not a new acquire,
++            // supplied ContactsProvider2. This does not thaw the host.
++            if (ContactsProviderFreezeTrace.isContactsAuthority(auth)
++                    && Log.isLoggable("ScoutContacts", Log.DEBUG)) {
++                final String processName = (mBoundApplication != null
++                        && mBoundApplication.processName != null)
++                        ? mBoundApplication.processName : Process.myProcessName();
++                if (ContactsProviderFreezeTrace.isDialerProcess(processName)
++                        && ContactsProviderFreezeTrace.shouldLogClientCacheHit(
++                                SystemClock.uptimeMillis())) {
++                    Slog.d("ScoutContacts", ContactsProviderFreezeTrace.clientCacheMessage(
++                            processName, auth, stable));
++                }
++            }
+             return provider;
+         }
+     }
+diff --git a/core/java/com/android/internal/os/ContactsProviderFreezeTrace.java b/core/java/com/android/internal/os/ContactsProviderFreezeTrace.java
+new file mode 100644
+index 0000000..7cd0323
+--- /dev/null
++++ b/core/java/com/android/internal/os/ContactsProviderFreezeTrace.java
+@@ -0,0 +1,105 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.internal.os;
++
++/**
++ * Formatting for ContactsProvider2 freeze diagnostics.
++ *
++ * <p>Records caller, target, cached-connection use and thaw
++ * reason. Does not thaw a process or exempt anyone from the freezer.
++ */
++public final class ContactsProviderFreezeTrace {
++    public static final String PROVIDER_CLASS =
++            "com.android.providers.contacts.ContactsProvider2";
++    private static final long CLIENT_CACHE_LOG_WINDOW_MS = 10_000L;
++
++    private static long sLastClientCacheLogMs;
++
++    private ContactsProviderFreezeTrace() {}
++
++    public static boolean isContactsProviderClass(String className) {
++        return PROVIDER_CLASS.equals(className);
++    }
++
++    /** Authorities published by {@link #PROVIDER_CLASS}. */
++    public static boolean isContactsAuthority(String authority) {
++        return "com.android.contacts".equals(authority) || "contacts".equals(authority);
++    }
++
++    public static boolean isDialerProcess(String processName) {
++        return "com.android.dialer".equals(processName)
++                || "com.android.incallui".equals(processName);
++    }
++
++    /**
++     * Trace an existing-provider return that observed a frozen or pending host
++     * before oom update. Callers leave the process frozen unless some other
++     * path thaws it.
++     */
++    public static boolean shouldTraceFrozenAcquisition(boolean contactsProvider,
++            boolean frozenBefore, boolean pendingBefore) {
++        return contactsProvider && (frozenBefore || pendingBefore);
++    }
++
++    public static String acquisitionMessage(int callerPid, int callerUid, String callerPackage,
++            String callerProcess, int hostPid, String hostProcess, boolean frozenBefore,
++            boolean pendingBefore, boolean frozenAfter, boolean pendingAfter,
++            boolean cachedConnection, boolean stable) {
++        return "Scout contacts acquire"
++                + " caller=" + callerPid + "/" + callerUid
++                + " pkg=" + text(callerPackage)
++                + " proc=" + text(callerProcess)
++                + " host=" + hostPid + "/" + text(hostProcess)
++                + " frozen=" + frozenBefore + "->" + frozenAfter
++                + " pending=" + pendingBefore + "->" + pendingAfter
++                + " cached=" + cachedConnection
++                + " stable=" + stable;
++    }
++
++    public static String thawMessage(int pid, String processName, int reason, boolean frozen) {
++        return "Scout contacts thaw pid=" + pid
++                + " " + text(processName)
++                + " reason=" + reason
++                + " wasFrozen=" + frozen;
++    }
++
++    public static String clientCacheMessage(String processName, String authority, boolean stable) {
++        return "Scout contacts cached-provider proc=" + text(processName)
++                + " auth=" + text(authority)
++                + " stable=" + stable;
++    }
++
++    /** Only BR_FROZEN_REPLY provides a sender. The thaw-time check has no caller. */
++    public static String killMessage(int targetPid, int fromPid, String reason) {
++        return "Scout contacts freezer-kill target=" + targetPid
++                + " caller=" + (fromPid > 0 ? Integer.toString(fromPid) : "unknown")
++                + " reason=" + reason;
++    }
++
++    /** One Dialer cache-hit line per process per window. */
++    public static boolean shouldLogClientCacheHit(long nowMs) {
++        if (nowMs < sLastClientCacheLogMs + CLIENT_CACHE_LOG_WINDOW_MS) {
++            return false;
++        }
++        sLastClientCacheLogMs = nowMs;
++        return true;
++    }
++
++    private static String text(String value) {
++        return value == null ? "?" : value;
++    }
++}
+diff --git a/services/core/java/com/android/server/am/CachedAppOptimizer.java b/services/core/java/com/android/server/am/CachedAppOptimizer.java
+index 8f0a95e..ff1ab83 100644
+--- a/services/core/java/com/android/server/am/CachedAppOptimizer.java
++++ b/services/core/java/com/android/server/am/CachedAppOptimizer.java
+@@ -97,6 +97,7 @@ import android.text.TextUtils;
+ import android.util.EventLog;
+ import android.util.IntArray;
+ import android.util.Pair;
++import android.util.Log;
+ import android.util.Slog;
+ import android.util.SparseArray;
+
+@@ -105,6 +106,7 @@ import com.android.internal.annotations.Keep;
+ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.dev.perfetto.sdk.PerfettoTrace;
+ import com.android.internal.os.BinderfsStatsReader;
++import com.android.internal.os.ContactsProviderFreezeTrace;
+ import com.android.internal.os.KernelAllocationStats;
+ import com.android.internal.os.ProcLocksReader;
+ import com.android.internal.util.FrameworkStatsLog;
+@@ -1484,6 +1486,10 @@ public class CachedAppOptimizer {
+             if ((freezeInfo & SYNC_RECEIVED_WHILE_FROZEN) != 0) {
+                 Slog.d(TAG_AM, "pid " + pid + " " + app.processName
+                         + " received sync transactions while frozen, killing");
++                if (traceContacts(app)) {
++                    Slog.d("ScoutContacts", ContactsProviderFreezeTrace.killMessage(
++                            pid, 0, "sync detected at thaw"));
++                }
+                 app.killLocked("Sync transaction while in frozen state",
+                         ApplicationExitInfo.REASON_FREEZER,
+                         ApplicationExitInfo.SUBREASON_FREEZER_BINDER_TRANSACTION, true);
+@@ -1542,6 +1548,10 @@ public class CachedAppOptimizer {
+         }
+
+         if (!opt.isFrozen()) {
++            if (traceContacts(app)) {
++                Slog.d("ScoutContacts", ContactsProviderFreezeTrace.thawMessage(
++                        pid, app.processName, reason, true));
++            }
+             Slog.d(TAG_AM, "sync unfroze " + pid + " " + app.processName + " for " + reason);
+
+             mFreezeHandler.sendMessage(
+@@ -2849,7 +2859,7 @@ public class CachedAppOptimizer {
+             case BR_FROZEN_REPLY:
+                 killFrozenProcess(toPid, "Sync transaction while frozen",
+                         ApplicationExitInfo.REASON_FREEZER,
+-                        ApplicationExitInfo.SUBREASON_FREEZER_BINDER_TRANSACTION);
++                        ApplicationExitInfo.SUBREASON_FREEZER_BINDER_TRANSACTION, fromPid);
+                 break;
+
+             case BR_FAILED_REPLY:
+@@ -2889,6 +2899,16 @@ public class CachedAppOptimizer {
+     @Keep
+     private void killFrozenProcess(int pid, String reason, @Reason int reasonCode,
+             @SubReason int subReason) {
++        killFrozenProcess(pid, reason, reasonCode, subReason, 0);
++    }
++
++    private static boolean traceContacts(ProcessRecord proc) {
++        return Log.isLoggable("ScoutContacts", Log.DEBUG)
++                && proc.mProviders.getProvider(ContactsProviderFreezeTrace.PROVIDER_CLASS) != null;
++    }
++
++    private void killFrozenProcess(int pid, String reason, @Reason int reasonCode,
++            @SubReason int subReason, int fromPid) {
+         Slog.i(TAG_AM, "binder error: kill " + pid + " " + reason);
+         mAm.mHandler.post(() -> {
+             synchronized (mAm) {
+@@ -2896,6 +2916,10 @@ public class CachedAppOptimizer {
+                     ProcessRecord proc = mFrozenProcesses.get(pid);
+                     // The process might have been killed or unfrozen by others
+                     if (proc != null && proc.getThread() != null && !proc.isKilledByAm()) {
++                        if (traceContacts(proc)) {
++                            Slog.d("ScoutContacts", ContactsProviderFreezeTrace.killMessage(
++                                    pid, fromPid, reason));
++                        }
+                         proc.killLocked(reason, reasonCode, subReason, true);
+                     }
+                 }
+diff --git a/services/core/java/com/android/server/am/ContentProviderHelper.java b/services/core/java/com/android/server/am/ContentProviderHelper.java
+index 7682441..725f675 100644
+--- a/services/core/java/com/android/server/am/ContentProviderHelper.java
++++ b/services/core/java/com/android/server/am/ContentProviderHelper.java
+@@ -87,6 +87,7 @@ import android.util.SparseArray;
+
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.os.BackgroundThread;
++import com.android.internal.os.ContactsProviderFreezeTrace;
+ import com.android.internal.os.TimeoutRecord;
+ import com.android.internal.util.ArrayUtils;
+ import com.android.internal.util.FrameworkStatsLog;
+@@ -313,6 +314,21 @@ public class ContentProviderHelper {
+
+                 final int providerProcessState = cpr.mProc.getProcState();
+
++                // Sample Contacts before the connection count changes and before the
++                // calling identity is cleared. Oom update below may thaw the host.
++                // This path does not.
++                final boolean contactsProvider = cpi != null
++                        && ContactsProviderFreezeTrace.isContactsProviderClass(cpi.name)
++                        && Log.isLoggable("ScoutContacts", Log.DEBUG);
++                final int contactsCallerPid = contactsProvider
++                        ? (r != null ? r.getPid() : Binder.getCallingPid()) : 0;
++                final boolean contactsCached =
++                        contactsProvider && holdsProviderConnection(r, cpr);
++                final boolean contactsFrozenBefore =
++                        contactsProvider && cpr.mProc.isFrozen();
++                final boolean contactsPendingBefore =
++                        contactsProvider && cpr.mProc.isPendingFreeze();
++
+                 final long origId = Binder.clearCallingIdentity();
+                 try {
+                     checkTime(startTime, "getContentProviderImpl: incProviderCountLocked");
+@@ -372,6 +388,16 @@ public class ContentProviderHelper {
+                                 && "com.google.android.apps.photos".equals(callingPackage)) {
+                             mService.unfreezeTemporarily(cpr.mProc, OOM_ADJ_REASON_GET_PROVIDER);
+                         }
++                        if (ContactsProviderFreezeTrace.shouldTraceFrozenAcquisition(
++                                contactsProvider, contactsFrozenBefore, contactsPendingBefore)) {
++                            Slog.d("ScoutContacts", ContactsProviderFreezeTrace.acquisitionMessage(
++                                    contactsCallerPid, callingUid, callingPackage,
++                                    r != null ? r.processName : null,
++                                    cpr.mProc.getPid(), cpr.mProc.processName,
++                                    contactsFrozenBefore, contactsPendingBefore,
++                                    cpr.mProc.isFrozen(), cpr.mProc.isPendingFreeze(),
++                                    contactsCached, stable));
++                        }
+                         cpr.mProc.setVerifiedAdj(cpr.mProc.getSetAdj());
+                         FrameworkStatsLog.write(
+                                 PROVIDER_ACQUISITION_EVENT_REPORTED,
+@@ -2045,6 +2071,20 @@ public class ContentProviderHelper {
+         }
+     }
+
++    private static boolean holdsProviderConnection(ProcessRecord client,
++            ContentProviderRecord provider) {
++        if (client == null || provider == null) {
++            return false;
++        }
++        final ProcessProviderRecord record = client.mProviders;
++        for (int i = 0, size = record.numberOfProviderConnections(); i < size; i++) {
++            if (record.getProviderConnectionAt(i).provider == provider) {
++                return true;
++            }
++        }
++        return false;
++    }
++
+     /**
+      * Returns true if Provider is either singleUser or systemUserOnly provider.
+      */

@@ -5,6 +5,8 @@ import argparse
 import filecmp
 import zipfile
 
+import scout_font_preflight
+
 
 def check_emoji(vendor, out):
     for name in ('NotoColorEmoji.ttf', 'NotoColorEmojiFlags.ttf'):
@@ -18,7 +20,15 @@ def check(tree, out):
     vendor = tree / 'vendor/motorola/scout'
     kernel = tree / 'device/motorola/scout-kernel'
     check_emoji(vendor, out)
+    errors = scout_font_preflight.check(tree / "device/motorola/scout", out)
+    if errors:
+        raise SystemExit("\n".join(errors))
     required = [
+        'product/apex/com.google.android.gmssystem.prodvic.apex',
+        'product/priv-app/Phonesky/Phonesky.apk',
+        'system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk',
+        'system_ext/priv-app/SetupWizard/SetupWizard.apk',
+        'system_ext/priv-app/Updater/Updater.apk',
         'system_ext/priv-app/ScoutDrop/ScoutDrop.apk',
         'system_ext/etc/init/scoutdrop.rc',
         'system_ext/etc/permissions/privapp-permissions-scoutdrop.xml',

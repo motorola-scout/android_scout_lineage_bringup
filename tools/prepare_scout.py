@@ -12,14 +12,16 @@ HUB = Path(__file__).resolve().parents[1]
 PATCHES = HUB / 'patches/lineage-24.0'
 # Earlier AV and base patches plus Launcher3 and MediaTek already ship in the forks.
 SERIES = {
+    'device/motorola/scout': (1, 1),
     'external/noto-fonts': (1, 1),
-    'frameworks/av': (13, 13),
-    'frameworks/base': (15, 15),
+    'frameworks/av': (13, 14),
+    'frameworks/base': (15, 17),
     'frameworks/native': (1, 3),
     'hardware/google/pixel': (1, 1),
     'hardware/motorola': (1, 1),
     'lineage-sdk': (1, 2),
     'packages/apps/Dialer': (1, 1),
+    'packages/apps/Updater': (1, 1),
     'packages/modules/Bluetooth': (1, 5),
 }
 
@@ -27,6 +29,16 @@ SERIES = {
 def git(repo, *args, **env):
     return subprocess.check_output(
         ['git', '-C', repo, *args], text=True, env={**os.environ, **env}).strip()
+
+
+def patches_for(path):
+    first, last = SERIES[path]
+    folder = PATCHES / path.replace('/', '_')
+    patches = []
+    for n in range(first, last + 1):
+        patch, = folder.glob(f'{n:04d}-*.patch')
+        patches.append(str(patch))
+    return patches
 
 
 def expected_tree(repo, revision, patches):
@@ -75,15 +87,13 @@ def prepare(root, apply):
             raise SystemExit(f'{path}: tracked files changed, preserve local edits before preparing')
         head = git(repo, 'rev-parse', 'HEAD')
         if path in SERIES:
-            first, last = SERIES[path]
-            folder = PATCHES / path.replace('/', '_')
-            patches = []
-            for n in range(first, last + 1):
-                patch, = folder.glob(f'{n:04d}-*.patch')
-                patches.append(str(patch))
+            patches = patches_for(path)
             target = expected_tree(repo, revision, patches)
             if head == revision:
-                git(repo, 'apply', '--check', *patches)
+                # expected_tree applied the series in order. A plain --check
+                # tests later hunks against the original checkout instead.
+                # Check the final fast-forward for local file conflicts.
+                git(repo, 'read-tree', '--dry-run', '-m', '-u', revision, target)
                 pending.append((repo, patches, target, revision))
                 continue
             if (git(repo, 'rev-parse', 'HEAD^') == revision and

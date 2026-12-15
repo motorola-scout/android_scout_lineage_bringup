@@ -1,5 +1,5 @@
 #!/bin/bash
-# Publish the qualified GApps user build staged by release.sh and update the OTA feed.
+# Publish the qualified Scout user build staged by release.sh and update the OTA feed.
 #
 #   SF_USER=<sourceforge user> tools/build_server/publish_release.sh
 #

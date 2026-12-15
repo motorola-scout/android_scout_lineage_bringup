@@ -10,6 +10,7 @@ import tempfile
 tree = Path(sys.argv[1])
 dialer = (tree / 'packages/apps/Dialer/java/com/android/incallui/call/CallRecorder.java').read_text()
 providers = (tree / 'frameworks/base/services/core/java/com/android/server/am/ContentProviderHelper.java').read_text()
+lights = (tree / 'frameworks/base/services/core/java/com/android/server/lights/LightsService.java').read_text()
 mapper = (tree / 'frameworks/native/libs/ui/Gralloc5.cpp').read_text()
 
 
@@ -89,6 +90,30 @@ class CallRecorder {
 }
 """
 
+# Exercise the actual enumeration loop with IDs deliberately different from types.
+light_test = """
+class LightTest {
+    static class Build { static String DEVICE; }
+    static class LightType { static final int BUTTONS = 2; }
+    record HwLight(int id, int type) {}
+    record LightImpl(Object context, HwLight light) {}
+    static java.util.Map<Integer, LightImpl> enumerate(String device) {
+        Build.DEVICE = device;
+        Object context = null;
+        var mLightsById = new java.util.HashMap<Integer, LightImpl>();
+        var reported = new HwLight[]{new HwLight(2, 0), new HwLight(7, 2), new HwLight(9, 4)};
+        for (HwLight hwLight : reported) {
+""" + between(lights, 'for (HwLight hwLight : mVintfLights.get().getLights()) {',
+              '        } catch (RemoteException').split('{', 1)[1] + """
+        return mLightsById;
+    }
+    public static void main(String[] args) {
+        assert enumerate("scout").keySet().equals(java.util.Set.of(2, 9));
+        assert enumerate("other").keySet().equals(java.util.Set.of(2, 7, 9));
+    }
+}
+"""
+
 cpp = """
 #include <stdint.h>
 #include <stddef.h>
@@ -132,8 +157,11 @@ with tempfile.TemporaryDirectory() as tmp:
     Path(tmp, 'CallRecorder.java').write_text(java)
     run('javac', 'CallRecorder.java')
     run('java', '-ea', 'CallRecorder')
+    Path(tmp, 'LightTest.java').write_text(light_test)
+    run('javac', 'LightTest.java')
+    run('java', '-ea', 'LightTest')
     Path(tmp, 'mapper.cpp').write_text(cpp)
     run(*shlex.split(os.getenv('CXX', 'c++')), '-std=c++17', 'mapper.cpp', '-o', 'mapper')
     for case in ['supported', 'unsupported', 'vendor', 'write-only', 'error', 'zero']:
         run('./mapper', case)
-    print('PASS: recorder lifecycle, provider scope, mapper capability and caching')
+    print('PASS: recorder lifecycle, provider scope, light enumeration, mapper capability and caching')

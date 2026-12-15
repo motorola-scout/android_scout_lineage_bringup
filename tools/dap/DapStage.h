@@ -18,14 +18,18 @@
 // removed once the head rests.
 #pragma once
 
+#include "DapPrediction.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <optional>
 
 namespace android::dap {
 
 inline constexpr float kPi = 3.14159265358979323846f;
+inline constexpr int64_t kPredictionFreshNs = 30'000'000;
 
 struct Quat {
     float w = 1.f;
@@ -49,6 +53,8 @@ struct Quat {
     }
 
     Quat conjugate() const { return {w, -x, -y, -z}; }
+
+    Eigen::Quaternionf eigen() const { return Eigen::Quaternionf(w, x, y, z); }
 
     Quat normalized() const {
         const float n = std::sqrt(w * w + x * x + y * y + z * z);
@@ -81,9 +87,23 @@ struct StageUpdate {
     bool referenceReset = false;
     bool anchored = false;
     bool slewing = false;
+    bool holding = false;
+    std::optional<Eigen::Vector3f> screenVelocity;
     // Null unless this sample should be logged.
     const char* event = nullptr;
     float eventDegrees = 0.f;
+
+    Eigen::Quaternionf command(const Eigen::Vector3f& headVelocity, int predictionMs) const {
+        const auto pose = stageToHead.eigen();
+        if (predictionMs <= 0 || holding || slewing || referenceReset || event != nullptr) {
+            return pose;
+        }
+        if (!anchored) return predict(pose, headVelocity, predictionMs);
+        if (!screenVelocity) return pose;
+        // Both rates must be in the local head frame for right-side prediction.
+        const Eigen::Vector3f relative = headVelocity - pose.conjugate() * *screenVelocity;
+        return predict(pose, relative, predictionMs);
+    }
 };
 
 struct StallDecision {
@@ -93,6 +113,41 @@ struct StallDecision {
 
 inline constexpr int64_t kPoseStaleNs = 500'000'000;
 inline constexpr int64_t kPoseRestartCooldownNs = 2'000'000'000;
+
+// The worker protects this mailbox with its callback mutex. A screen update
+// never makes an already consumed head sample eligible for forwarding again.
+struct HeadSample {
+    int64_t receivedNs;
+    Quat rotation;
+    Eigen::Vector3f velocity;
+    bool recenter;
+};
+
+class HeadMailbox {
+public:
+    void put(int64_t receivedNs, Quat rotation, const Eigen::Vector3f& velocity, bool recenter) {
+        mLastReceivedNs = receivedNs;
+        mRecenter |= recenter;
+        mPending = HeadSample{receivedNs, rotation, velocity, mRecenter};
+    }
+
+    bool pending() const { return mPending.has_value(); }
+    int64_t lastReceivedNs() const { return mLastReceivedNs; }
+
+    std::optional<HeadSample> take(int64_t nowNs) {
+        if (!mPending) return std::nullopt;
+        auto sample = mPending;
+        mPending.reset();
+        if (nowNs - sample->receivedNs >= kPoseStaleNs) return std::nullopt;
+        mRecenter = false;
+        return sample;
+    }
+
+private:
+    std::optional<HeadSample> mPending;
+    int64_t mLastReceivedNs = 0;
+    bool mRecenter = true;
+};
 
 // Quiet pose stream while the session is still active. lastSampleNs == 0 keeps
 // a grace period from activeSinceNs. Restarts are at most one every two seconds.
@@ -129,8 +184,20 @@ public:
         mStillNs = std::clamp(windowNs, kMinStillNs, kMaxStillNs);
     }
 
-    void noteScreen(int64_t timestampNs, Quat worldToScreen, bool discontinuity) {
+    void noteScreen(int64_t timestampNs, Quat worldToScreen, bool discontinuity,
+                    int64_t sensorNs) {
+        const auto previous = logicalScreen();
         mScreen = worldToScreen.normalized();
+        // Sensor timestamps measure motion. Arrival times below measure freshness
+        // in the worker's steady clock, which may have a different epoch.
+        const int64_t dt = sensorNs - mScreenSensorNs;
+        mScreenVelocity.reset();
+        if (mHaveScreen && !discontinuity && !mDisplayChanged && dt > 0 &&
+            dt <= 100'000'000 && screenFresh(timestampNs)) {
+            const Eigen::AngleAxisf delta((previous.conjugate() * logicalScreen()).eigen());
+            mScreenVelocity = delta.axis() * (delta.angle() * 1e9f / static_cast<float>(dt));
+        }
+        mScreenSensorNs = sensorNs;
         mScreenTimeNs = timestampNs;
         mHaveScreen = true;
         if (discontinuity) mScreenBiasValid = false;
@@ -144,6 +211,7 @@ public:
     StageUpdate onHead(int64_t timestampNs, Quat worldToHead, bool discontinuity) {
         mHead = worldToHead.normalized();
         StageUpdate update;
+        if (mHaveOutput && timestampNs - mLastHeadNs >= kPoseStaleNs) mWindow.clear();
 
         if (!mHeadBiasValid || discontinuity) {
             const float error = mHaveOutput ? mOutput.degreesFromIdentity() : 0.f;
@@ -182,7 +250,10 @@ public:
         mDisplayChanged = false;
 
         Quat target = hold ? mOutput : compose(anchored);
-        if (hold) mSlewing = false;
+        if (hold) {
+            mSlewing = false;
+            mWindow.clear();
+        }
         if (!hold && mHeadBiasValid && update.event == nullptr &&
             considerStill(timestampNs, target)) {
             update.event = "recenter still";
@@ -219,6 +290,10 @@ public:
         update.stageToHead = mOutput;
         update.anchored = anchored;
         update.slewing = mSlewing;
+        update.holding = hold;
+        if (anchored && std::abs(timestampNs - mScreenTimeNs) < kPredictionFreshNs) {
+            update.screenVelocity = mScreenVelocity;
+        }
         return update;
     }
 
@@ -263,8 +338,10 @@ private:
             return false;
         }
         mWindow.push_back({nowNs, target});
-        while (!mWindow.empty() &&
-               (nowNs - mWindow.front().t > mStillNs || mWindow.size() > 2000)) {
+        // Keep the sample at or just before the cutoff. Dropping it as soon as
+        // it ages past the window would require an exact nanosecond match.
+        while (mWindow.size() > 1 &&
+               (nowNs - mWindow[1].t >= mStillNs || mWindow.size() > 2000)) {
             mWindow.pop_front();
         }
         if (mWindow.size() < 2 || nowNs - mWindow.front().t < mStillNs) return false;
@@ -310,6 +387,8 @@ private:
     float mDisplay = 0.f;
     int64_t mStillNs = kDefaultStillNs;
     int64_t mScreenTimeNs = 0;
+    int64_t mScreenSensorNs = 0;
+    std::optional<Eigen::Vector3f> mScreenVelocity;
     int64_t mLastHeadNs = 0;
     bool mHaveScreen = false;
     bool mHaveOutput = false;

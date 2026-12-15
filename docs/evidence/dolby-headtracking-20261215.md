@@ -16,7 +16,7 @@ Follow-up to the [13 December record](dolby-headtracking-20261213.md). The liste
 
 `DapPoseForwarder` sends `quaternionToRotationVector` of the buds sample straight to DAP parameter `0x203`. That sample is an absolute orientation in the buds' own world frame. The frame is an integrated gyro. A small yaw bias, or a left/right cycle that does not return to the same quaternion, accumulates. Dolby treats the vector as the stage reference, so the accumulated yaw is a center that slides and never comes back.
 
-The 60 ms predictor does not cause that walk. `dap::predict` is applied to the current absolute quaternion and then discarded. It adds at most 0.14 rad, it refuses rates below 0.15 rad/s and above 10 rad/s, and calling it a thousand times on the same sample returns the same quaternion. A closed yaw oscillation has no signed bias. It is skipped on a recenter and on a sample that has waited 30 ms, and the new stage also skips it while a recenter is slewing, so the lead cannot fight the return to center.
+The 60 ms predictor adds at most 0.14 rad to a single pose. It discards the result after each command. With the phone anchor active, the worker measures screen rotation between sensor timestamps, transforms that rate into the head frame and subtracts it from the buds' angular velocity. This keeps a shared turn centered. Prediction pauses during a recenter, a slew or a hold. It also pauses if a head report waits 30 ms, the callbacks are at least 30 ms apart, or the worker lacks a fresh screen rate. Head-only tracking uses the buds' rate.
 
 ## Why this is not a call into HeadTrackingProcessor
 
@@ -34,7 +34,9 @@ A stale screen sensor holds the last fused pose instead of swinging onto the bud
 
 ## Stall recovery
 
-If the head stream is quiet for 500 ms while tracking is active, the worker stops and starts that sensor subscription. That is the enable cycle the toggle performs, and Dolby head tracking stays enabled. Restarts are at most one every 2 s. The log line is at most one every 10 s.
+Each new head report drives at most one command. Phone reports update the latest screen pose for the next head report. During a head stall the last command stays in effect. The worker discards any head report that has waited 500 ms and excludes stalled time from the stillness window.
+
+If the head stream is quiet for 500 ms while tracking is active, the worker stops and starts that sensor subscription. Dolby head tracking stays enabled. Restarts are at most one every 2 s. The log line is at most one every 10 s.
 
 ## Device test
 
@@ -68,6 +70,6 @@ No sensor overlay or device-tree change is required. The rotation vector is alre
 
 ## What a host run can prove
 
-`tools/dap/test.sh` applies patches 0001, 0007, 0013 and 0014, checks `DapStage.h` against the patch, and runs the stage tests: phone yaw versus raw buds yaw, shared-turn cancellation, a walked yaw that recenters only after the hold, a 40° oscillation that does not recenter, a stale screen that holds the last pose, the 60 ms predictor's lack of signed bias, and the 500 ms / 2 s stall rule sized to the 18:12:43 gap.
+`tools/dap/test.sh` reconstructs the pinned worker with 0001 and 0007, applies the release selection from `tools/prepare_scout.py` (0013 and 0014), and checks the patched header against the host copy. Tests cover shared turns with prediction and a tilted head, jittered stillness windows, a 40° oscillation, stale screen holds, single-use head samples, and the 500 ms / 2 s restart rule.
 
 It does not flash a phone, so it does not prove the audible center, the Dolby integer yaw units (those remain the December rotation-vector path), or that `stopSensor`/`startSensor` wakes a CRC-stalled buds HAL. The full `libaudioflinger` build was not run here.

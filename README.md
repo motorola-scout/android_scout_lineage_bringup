@@ -22,7 +22,7 @@ MediaTek Dimensity 7400 / `mt6878`) on stock firmware **A171VCH.41-15**.
 | this repo | — | public | Local manifest, patch series, tools, build scripts, docs, install guide |
 
 The [release manifest](manifest/scout.xml) and [patch selection](tools/prepare_scout.py)
-on `main` define the Scout build. They pin the 21 Scout inputs, including the MediaTek,
+on `main` define the Scout build. They pin the Scout inputs, including the MediaTek,
 Settings, system, sepolicy and vendor forks, ScoutDrop and MindTheGapps. The other
 LineageOS projects follow lineage-24.0. See the [release checklist](docs/release.md)
 and [kernel notes](docs/reference/scout-gki-r33.md).
@@ -45,9 +45,9 @@ bash tools/build_server/release.sh
 ```
 
 The sync and build scripts use the same preparation step. It validates the
-vendor LFS files and ScoutDrop checksums, then applies 16 patches in nine
-projects. They cover Noto 3D Emoji, DAP prediction, Photos, display and HDR, USB, torch,
-charging, LiveDisplay, Dialer and Bluetooth. It compares the resulting Git
+vendor LFS files and ScoutDrop checksums, then applies the selected patches.
+They cover Noto 3D Emoji, DAP prediction, Photos, display and HDR, USB, lights,
+charging, LiveDisplay, Dialer, Updater and Bluetooth. It compares the resulting Git
 trees on repeat runs. A bare repo sync alone does not apply these patches.
 After updating any project, review its SHA and upstream in the manifest
 and recheck the series. Never run the full porting series over the Scout forks.
@@ -57,7 +57,11 @@ font modules. The artwork and OFL license live in `vendor/motorola/scout/emoji`.
 The pair adds about 215 MiB before compression. Apps with their own artwork
 can still display a different style.
 
-The release script enables ScoutDrop and GApps, checks the assembled product
+Every Scout build includes the same MindTheGapps selection alongside Lineage
+Dialer and Messaging. Sync the pinned `vendor/gapps` project before building.
+Product configuration stops if the required Google app sources are missing.
+
+The release script enables ScoutDrop, checks the assembled product
 and saves the resolved repo manifest alongside the release. Reproduce the
 Scout patch commits using the same hub revision and pinned inputs. The
 resolved manifest includes local patch commits and is an audit record.
@@ -65,7 +69,7 @@ Inspect the final OTA and test it on hardware before publication.
 
 Release builds are signed with your own keys in `vendor/lineage-priv/keys` (never committed;
 see the LineageOS "Signing builds" wiki). Keep the same keys for every build, or OTA updates over an
-existing install fail. `tools/build_server/release.sh` stages the GApps user OTA, matching
+existing install fail. `tools/build_server/release.sh` stages the Scout user OTA, matching
 fastboot images and `SHA256SUMS`.
 
 ## Porting to another ROM
@@ -90,7 +94,7 @@ fastboot images and `SHA256SUMS`.
 | `manifest/scout.xml` | Local manifest for all repos above |
 | `patches/lineage-24.0/` | `git format-patch` series for platform ports and Scout preparation |
 | `patches/*.patch` | Kernel changes including the MT6878 CMDQ source diff |
-| `tools/build_server/` | `build.sh` (user OTA), `release.sh` (signed GApps user OTA and images), `images.sh` (images only) |
+| `tools/build_server/` | `build.sh` (user OTA), `release.sh` (signed user OTA and images), `images.sh` (images only) |
 | `tools/` | Prebuilt/blob extraction, blob-list generator, flashing helpers, AWS build server access |
 | [Documentation](docs/README.md) | Release checklist, engineering references, test evidence and archive |
 | `INSTALL-lineage-24.0.md` | End-user install guide |

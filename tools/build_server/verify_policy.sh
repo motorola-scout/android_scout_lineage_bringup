@@ -6,7 +6,6 @@ mkdir -p ~/scout_build || exit 1
 export SCOUT_SCOUTDROP=true
 python3 "$hub/tools/prepare_scout.py" "$PWD" --apply || exit 1
 unset WITH_ADB_INSECURE SELINUX_IGNORE_NEVERALLOWS
-export SCOUT_GAPPS=true
 if source build/envsetup.sh >/dev/null && breakfast scout user &&
    [[ "$(get_build_var TARGET_BUILD_VARIANT)" == user ]] &&
    [[ "$(get_build_var SELINUX_IGNORE_NEVERALLOWS)" != true ]] &&

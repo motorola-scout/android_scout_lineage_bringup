@@ -52,7 +52,7 @@ void checkQuaternionMatchesEigen() {
 void checkPhoneAnchor() {
     using android::dap::HeadStage;
     HeadStage stage;
-    stage.noteScreen(0, yaw(0.f), false);
+    stage.noteScreen(0, yaw(0.f), false, 0);
     auto start = stage.onHead(0, yaw(0.f), false);
     expect(start.referenceReset, "startup reference reset");
     expect(start.anchored, "startup anchored");
@@ -67,14 +67,14 @@ void checkPhoneAnchor() {
 
     // Body and phone rotate together. The raw buds yaw is 30 degrees and must
     // not be what Dolby receives.
-    stage.noteScreen(40'000'000, yaw(30.f), false);
+    stage.noteScreen(40'000'000, yaw(30.f), false, 40'000'000);
     auto together = stage.onHead(40'000'000, yaw(30.f), false);
     expectNear(signedYawDegrees(together.stageToHead), 0.f, 0.5f, "shared yaw cancels");
     expect(std::abs(signedYawDegrees(together.stageToHead) - 30.f) > 20.f,
            "shared yaw is not the raw buds pose");
 
     // Phone turns further, head stays. Center follows the phone.
-    stage.noteScreen(60'000'000, yaw(50.f), false);
+    stage.noteScreen(60'000'000, yaw(50.f), false, 60'000'000);
     auto phone = stage.onHead(60'000'000, yaw(30.f), false);
     expectNear(signedYawDegrees(phone.stageToHead), -20.f, 0.5f, "phone yaw moves the stage");
     expect(std::abs(signedYawDegrees(phone.stageToHead)) > 10.f, "phone motion is audible");
@@ -83,7 +83,7 @@ void checkPhoneAnchor() {
 void checkDriftClearsOnStillness() {
     using android::dap::HeadStage;
     HeadStage stage;
-    stage.noteScreen(0, yaw(0.f), false);
+    stage.noteScreen(0, yaw(0.f), false, 0);
     stage.onHead(0, yaw(0.f), false);
     bool recentered = false;
     float raw = 0.f;
@@ -91,7 +91,7 @@ void checkDriftClearsOnStillness() {
     // 4 deg/s walk, sampled at 10 Hz. The phone stays put, as in the report.
     for (int64_t t = 100'000'000; t <= 7'000'000'000; t += 100'000'000) {
         raw = 4.f * static_cast<float>(t) / 1e9f;
-        stage.noteScreen(t, yaw(0.f), false);
+        stage.noteScreen(t, yaw(0.f), false, t);
         auto sample = stage.onHead(t, yaw(raw), false);
         staged = signedYawDegrees(sample.stageToHead);
         if (sample.event != nullptr && std::string(sample.event) == "recenter still") recentered = true;
@@ -102,7 +102,7 @@ void checkDriftClearsOnStillness() {
     }
     expect(!recentered, "six seconds of walking does not fill a still window");
     for (int64_t t = 7'100'000'000; t <= 16'000'000'000; t += 100'000'000) {
-        stage.noteScreen(t, yaw(0.f), false);
+        stage.noteScreen(t, yaw(0.f), false, t);
         auto sample = stage.onHead(t, yaw(raw), false);
         staged = signedYawDegrees(sample.stageToHead);
         if (sample.event != nullptr && std::string(sample.event) == "recenter still") recentered = true;
@@ -115,14 +115,14 @@ void checkDriftClearsOnStillness() {
 void checkOscillationDoesNotRecenter() {
     using android::dap::HeadStage;
     HeadStage stage;
-    stage.noteScreen(0, yaw(0.f), false);
+    stage.noteScreen(0, yaw(0.f), false, 0);
     stage.onHead(0, yaw(0.f), false);
     bool recentered = false;
     float peak = 0.f;
     for (int i = 1; i <= 200; ++i) {
         const int64_t t = i * 100'000'000LL;
         const float y = 40.f * std::sin(2.f * android::dap::kPi * static_cast<float>(t) / 2e9f);
-        stage.noteScreen(t, yaw(0.f), false);
+        stage.noteScreen(t, yaw(0.f), false, t);
         auto sample = stage.onHead(t, yaw(y), false);
         if (sample.event != nullptr && std::string(sample.event) == "recenter still") recentered = true;
         peak = std::max(peak, std::abs(signedYawDegrees(sample.stageToHead)));
@@ -131,12 +131,111 @@ void checkOscillationDoesNotRecenter() {
     expect(peak > 30.f, "oscillation is forwarded");
 }
 
+void checkStillnessWithJitter() {
+    using android::dap::HeadStage;
+    for (int64_t period : {20'000'001LL, 20'100'000LL, 0LL}) {
+        HeadStage stage;
+        stage.onHead(0, yaw(0.f), false);
+        int64_t now = 0;
+        int64_t first = 0;
+        int count = 0;
+        float last = 0.f;
+        for (int i = 1; i <= 500; ++i) {
+            now += period ? period : 20'000'000 + (i * 123457LL) % 300001 - 150000;
+            auto sample = stage.onHead(now, yaw(28.f), false);
+            if (sample.event && std::string(sample.event) == "recenter still") {
+                if (++count == 1) first = now;
+            }
+            last = signedYawDegrees(sample.stageToHead);
+        }
+        expect(count == 1, "one recenter under imperfect sampling");
+        expect(first >= HeadStage::kDefaultStillNs && first < HeadStage::kDefaultStillNs + 100'000'000,
+               "recenter after the whole window without an exact timestamp");
+        expectNear(last, 0.f, 0.1f, "jittered hold reaches center");
+    }
+
+    HeadStage interrupted;
+    interrupted.onHead(0, {}, false);
+    for (int i = 1; i <= 295; ++i) {
+        interrupted.onHead(i * 20'000'000LL, yaw(28.f), false);
+    }
+    const auto resumed = interrupted.onHead(7'000'000'000, yaw(28.f), false);
+    expect(!resumed.event && !resumed.slewing, "a stall cannot complete a stillness window");
+}
+
+void checkRelativePrediction() {
+    using android::dap::HeadStage;
+    using android::dap::Quat;
+    const Eigen::Vector3f rate(0.f, 0.f, 1.f);
+    HeadStage stage;
+    stage.noteScreen(0, {}, false, 0);
+    stage.onHead(0, {}, true);
+    // The sensor reports 20 ms of rotation. Callback delivery is 3 ms late.
+    stage.noteScreen(23'000'000, Quat::yaw(0.02f), false, 20'000'000);
+    const auto shared = stage.onHead(23'000'000, Quat::yaw(0.02f), false);
+    expect(shared.command(rate, 60).angularDistance(Eigen::Quaternionf::Identity()) < 1e-4f,
+           "a shared turn cancels even after prediction");
+
+    // A fixed offset tilts the head's local velocity axis relative to the phone.
+    const auto tilt = Quat::rotateY(0.6f);
+    stage.noteScreen(43'000'000, Quat::yaw(0.04f), false, 40'000'000);
+    const auto offset = stage.onHead(43'000'000, Quat::yaw(0.04f) * tilt, false);
+    const Eigen::Vector3f local = tilt.eigen().conjugate() * rate;
+    expect(offset.command(local, 60).angularDistance(tilt.eigen()) < 1e-4f,
+           "shared motion cancels in the local head frame");
+
+    stage.noteScreen(63'000'000, Quat::yaw(0.04f), false, 60'000'000);
+    const auto moving = stage.onHead(63'000'000, Quat::yaw(0.06f), false);
+    expect(moving.command(rate, 60).angularDistance(Quat::yaw(0.08f).eigen()) < 1e-4f,
+           "head-only motion against a fixed screen keeps the 60 ms lead");
+    int64_t t = 600'000'000;
+    for (float sign : {-1.f, 1.f}) {
+        const auto held = stage.onHead(t, yaw(75.f), false);
+        expect(held.command(sign * rate, 60).angularDistance(moving.stageToHead.eigen()) < 1e-4f,
+               "a stale screen holds the fused pose for both head velocity signs");
+        t += 20'000'000;
+    }
+    HeadStage headOnly;
+    headOnly.onHead(0, {}, true);
+    const auto raw = headOnly.onHead(20'000'000, Quat::yaw(0.02f), false);
+    expect(raw.command(rate, 60).angularDistance(Quat::yaw(0.08f).eigen()) < 1e-4f,
+           "head-only fallback still predicts");
+}
+
+void checkHeadMailbox() {
+    using namespace android::dap;
+    HeadMailbox heads;
+    HeadStage stage;
+    const auto zero = Eigen::Vector3f::Zero().eval();
+    heads.put(1, {}, zero, false);
+    auto start = heads.take(1);
+    expect(start && start->recenter, "first head sample starts the reference");
+    if (!start) return;
+    stage.noteScreen(1, {}, false, 1);
+    stage.onHead(start->receivedNs, start->rotation, start->recenter);
+    for (int i = 1; i <= 50; ++i) {
+        const int64_t t = 1 + i * 20'000'000LL;
+        stage.noteScreen(t, yaw(35.f), false, t);
+        expect(!heads.pending() && !heads.take(t), "screen events cannot replay the previous head");
+    }
+    expect(considerStall(1'000'000'001, 1, heads.lastReceivedNs(), 0).restart,
+           "screen traffic cannot delay the head watchdog");
+    heads.put(1'010'000'000, yaw(60.f), zero, true);
+    expect(!heads.take(1'010'000'000 + kPoseStaleNs), "discard a stalled mailbox sample");
+    heads.put(1'530'000'000, yaw(10.f), zero, false);
+    heads.put(1'550'000'000, yaw(15.f), zero, false);
+    auto resumed = heads.take(1'550'000'000);
+    expect(resumed && resumed->recenter, "reference reset survives stale and overwritten reports");
+    if (resumed) expectNear(signedYawDegrees(resumed->rotation), 15.f, 0.1f, "newest head resumes");
+    expect(!heads.take(1'560'000'000), "resumed sample is forwarded once");
+}
+
 void checkScreenHoldAndDisplay() {
     using android::dap::HeadStage;
     HeadStage stage;
-    stage.noteScreen(0, yaw(0.f), false);
+    stage.noteScreen(0, yaw(0.f), false, 0);
     stage.onHead(0, yaw(0.f), false);
-    stage.noteScreen(20'000'000, yaw(0.f), false);
+    stage.noteScreen(20'000'000, yaw(0.f), false, 20'000'000);
     auto live = stage.onHead(20'000'000, yaw(25.f), false);
     expectNear(signedYawDegrees(live.stageToHead), 25.f, 0.5f, "pre-stall yaw");
 
@@ -154,17 +253,17 @@ void checkScreenHoldAndDisplay() {
     expect(stillHeld.event == nullptr, "screen loss is not logged again");
 
     HeadStage displayed;
-    displayed.noteScreen(0, yaw(0.f), false);
+    displayed.noteScreen(0, yaw(0.f), false, 0);
     displayed.onHead(0, yaw(0.f), false);
     displayed.setDisplayDegrees(90);
-    displayed.noteScreen(20'000'000, yaw(0.f), false);
+    displayed.noteScreen(20'000'000, yaw(0.f), false, 20'000'000);
     auto mid = displayed.onHead(20'000'000, yaw(0.f), false);
     expect(mid.slewing || mid.event != nullptr, "display rotation starts a slew");
     // 90 degrees at 0.8 rad/s takes about two seconds. Step across it.
     android::dap::StageUpdate done = mid;
     for (int i = 2; i <= 40; ++i) {
         const int64_t t = i * 100'000'000LL;
-        displayed.noteScreen(t, yaw(0.f), false);
+        displayed.noteScreen(t, yaw(0.f), false, t);
         done = displayed.onHead(t, yaw(0.f), false);
     }
     const android::dap::Quat expected = android::dap::Quat::rotateY(android::dap::kPi / 2.f);
@@ -240,6 +339,9 @@ int main() {
     checkQuaternionMatchesEigen();
     checkPhoneAnchor();
     checkDriftClearsOnStillness();
+    checkStillnessWithJitter();
+    checkRelativePrediction();
+    checkHeadMailbox();
     checkOscillationDoesNotRecenter();
     checkScreenHoldAndDisplay();
     checkPredictionDoesNotAccumulate();
