@@ -4,7 +4,7 @@ DO NOT MERGE. This variant is `lineage_scout_taku`, built from its own tree. It 
 
 The product makefile is not in this hub. Lane 4 owns it:
 
-`device/motorola/scout/lineage_scout_taku.mk` on `android_device_motorola_scout` branch `taku-on-scout` ([draft PR 3](https://github.com/motorola-scout/android_device_motorola_scout/pull/3), commit `112299c0f233c09da261e15684b77c55cbf26043`).
+`device/motorola/scout/lineage_scout_taku.mk` on `android_device_motorola_scout` branch `taku-on-scout` ([draft PR 3](https://github.com/motorola-scout/android_device_motorola_scout/pull/3)). `manifest/scout_taku.xml` tracks that branch, not a device commit.
 
 ## Approach
 
@@ -64,12 +64,14 @@ Nothing listens there. That replaces the Scout URL in `product.prop`. Do not poi
 
 Core's `taku-core.mk` already sets `ro.taku.home.package=org.agentos.agent`. `vendor/taku/image/product-branding.mk` sets `ro.taku.product.version=1.4.4`. That is the Scout Taku version. Updater's `TakuBrand` only accepts a numeric `1.4.4` or `1.4` string; a `-scout` suffix would be ignored and the app would fall back to the same constant. The build is distinguished by the `-taku` fingerprint and the Lineage version suffix, not by a second product version.
 
-`112299c` sets `ro.scout.taku=true` and does not yet add the app overlays. Lane 4 needs these two lines in `lineage_scout_taku.mk` or the apps stay on the stock path. `tools/build_server/taku.sh` stops until they are present:
+`dd22028` on that branch adds the app overlays. `tools/build_server/taku.sh` accepts either a one-line or continued assignment, and it accepts the comment in `taku/product.prop` that names `worker.taku.ai` only to say the property is not that host. The required paths are:
 
 ```
-PRODUCT_PACKAGE_OVERLAYS += packages/apps/Launcher3/scout-taku/overlay
-PRODUCT_PACKAGE_OVERLAYS += packages/apps/Settings/scout-taku/overlay
+packages/apps/Launcher3/scout-taku/overlay
+packages/apps/Settings/scout-taku/overlay
 ```
+
+`dd22028` also overrides `ro.taku.product.version` to `1.4.4-scout`. Lane 4 is removing that override so Core's `1.4.4` remains the only assignment. The build script does not pin the version string, so that later head still passes.
 
 `ro.scout.taku=true` and `config_scout_taku` in those overlays are the gates Lane 3 committed. Stock `lineage_scout` sets neither.
 
@@ -91,7 +93,7 @@ Gitignored Taku inputs are not in `Taku-OS/taku-os`: Codex and Magpie downloads,
 ## What a real build or a phone has to prove
 
 - `repo sync` of the five `taku-on-scout` branches, including Lane 2's `frameworks/base` series tree.
-- The two overlay lines above, then Soong for Launcher3, Settings, Updater, and Taku's `Android.bp`.
+- Soong for Launcher3, Settings, Updater, and Taku's `Android.bp` with the overlays from the device branch.
 - One `lineage.updater.uri` in `product/etc/build.prop`, and it is the localhost URL.
 - Stock `lineage_scout` from the release tree is unchanged. This tree is not that build.
 - Inactive-slot boot against the current install: same keys, same patch levels, encrypted `/data` still unlocks.

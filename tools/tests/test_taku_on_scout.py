@@ -73,7 +73,12 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(document['releaseCertificate'], 'vendor/lineage-priv/keys/releasekey')
         self.assertIn('http://127.0.0.1:9/scout-taku-no-ota',
                       (HUB / 'tools/build_server/taku.sh').read_text())
-        self.assertNotIn('worker.taku.ai', (HUB / 'tools/build_server/taku.sh').read_text())
+        manifest = (HUB / 'manifest/scout_taku.xml').read_text()
+        self.assertNotIn('112299c', manifest)
+        self.assertNotIn('dd22028', manifest)
+        for path in ('device/motorola/scout', 'frameworks/base'):
+            self.assertIn(f'path="{path}" name=', manifest)
+            self.assertIn('revision="taku-on-scout"', manifest)
 
 
 class OverrideTest(unittest.TestCase):
@@ -202,6 +207,40 @@ class UnownedPatchTest(unittest.TestCase):
         (permission / 'Home.java').write_text('before-Home.java\n')
         with self.assertRaisesRegex(SystemExit, 'partially applied'):
             apply_unowned(taku, root, True)
+
+
+class DeviceHeadCheckTest(unittest.TestCase):
+    def test_overlay_check_accepts_lane4_head(self):
+        # Same shape as android_device_motorola_scout taku-on-scout @ dd22028:
+        # continued overlay lines, and a comment that names worker.taku.ai.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        product = root / 'lineage_scout_taku.mk'
+        prop = root / 'product.prop'
+        product.write_text(
+            '$(call inherit-product, vendor/taku/image/core/taku-core.mk)\n'
+            'PRODUCT_PACKAGE_OVERLAYS += \\\n'
+            '    packages/apps/Launcher3/scout-taku/overlay \\\n'
+            '    packages/apps/Settings/scout-taku/overlay\n'
+            'ro.taku.product.version=1.4.4-scout\n')
+        prop.write_text(
+            '# https://worker.taku.ai/... is not this feed.\n'
+            'lineage.updater.uri=http://127.0.0.1:9/scout-taku-no-ota\n')
+        script = r'''
+set -euo pipefail
+product=$1
+prop=$2
+grep -F 'vendor/taku/image/core/taku-core.mk' "$product" >/dev/null
+grep -F 'packages/apps/Launcher3/scout-taku/overlay' "$product" >/dev/null
+grep -F 'packages/apps/Settings/scout-taku/overlay' "$product" >/dev/null
+grep -F 'lineage.updater.uri=http://127.0.0.1:9/scout-taku-no-ota' "$prop" >/dev/null
+if grep -E '^[^#]*worker[.]taku[.]ai|^[^#]*motorola-scout/ota' "$prop" "$product" >/dev/null; then
+  echo "named a public feed" >&2
+  exit 1
+fi
+'''
+        subprocess.run(['bash', '-c', script, 'check', str(product), str(prop)], check=True)
 
 
 class IntegrateScriptTest(unittest.TestCase):

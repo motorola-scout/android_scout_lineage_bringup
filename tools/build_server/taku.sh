@@ -30,7 +30,8 @@ grep -F 'vendor/taku/image/core/taku-core.mk' "$product" >/dev/null
 grep -F 'packages/apps/Launcher3/scout-taku/overlay' "$product" >/dev/null
 grep -F 'packages/apps/Settings/scout-taku/overlay' "$product" >/dev/null
 grep -F 'lineage.updater.uri=http://127.0.0.1:9/scout-taku-no-ota' "$prop" >/dev/null
-if grep -E 'worker[.]taku[.]ai|motorola-scout/ota' "$prop" "$product" >/dev/null; then
+# Comments in taku/product.prop name the feeds they refuse. Only assignments count.
+if grep -E '^[^#]*worker[.]taku[.]ai|^[^#]*motorola-scout/ota' "$prop" "$product" >/dev/null; then
   echo "Taku product still names a public OTA server" >&2
   exit 1
 fi
