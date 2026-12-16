@@ -22,9 +22,9 @@ The same rule covers the other framework scripts in `vendor/taku/image/core/inte
 | --- | --- | --- |
 | `external/bash` | `1094f161361ad75af92c968da680f2f5b3cf752b` | `image/bash-getcwd/bash-getcwd.patch` |
 | `packages/modules/Permission` | `cdbbb94284627e3876c1c5a5591c619d3687de7b` | `image/home/role-home.patch` only. Lane 2 owns `image/home/framework-home.patch`. |
-| `packages/apps/Updater` | `6d50e0bf1b16fe7bca818375a3e734f4959e2e57` | `image/updater/download-integrity.patch`, then `image/branding/updater-v12.patch` |
+| `packages/apps/Updater` | `6d50e0bf1b16fe7bca818375a3e734f4959e2e57` | `image/updater/download-integrity.patch`, then `image/branding/updater-v12.patch`, then Scout Updater 0001 |
 
-Updater is rewound from the Scout extend-project `1623c335`. The Scout series `patches/lineage-24.0/packages_apps_Updater/0001-Updater-ignore-a-status-broadcast-when-the-download-is-gone.patch` is not applied on that older base. The v12 patch brands the app and reads `ro.taku.product.version`. It does not hard-code a server. Taku's apply script records `https://worker.taku.ai/os-update/v1/canary/{device}/{type}/{incr}` in a side report; this prepare step does not, and it refuses the tree if that host or `motorola-scout/ota` appears in the Updater checkout. The feed that ships is the device prop below.
+Updater is rewound from the Scout extend-project `1623c335`. The Scout series `patches/lineage-24.0/packages_apps_Updater/0001-Updater-ignore-a-status-broadcast-when-the-download-is-gone.patch` applies last on that older base. The verifier checks the final branded manifest and controller because both patches touch them. It also checks the separate Scout receiver fix. The v12 patch brands the app and reads `ro.taku.product.version`. It does not hard-code a server. Taku's apply script records `https://worker.taku.ai/os-update/v1/canary/{device}/{type}/{incr}` in a side report; this prepare step does not, and it refuses the tree if that host or `motorola-scout/ota` appears in the Updater checkout. The feed that ships is the device prop below.
 
 Aperture is not synced and `image/aperture/menu-capture.patch` is not applied. Scout keeps the Moto camera. `lineage-sdk` stays on the Scout pin `68ee4b71803d1d9174604ac2ecd58dd73a6d5457`. The input method is fcitx5 inside `vendor/taku/system/inputmethod`, not a Lineage project.
 
@@ -76,7 +76,12 @@ packages/apps/Settings/scout-taku/overlay
 
 ## Build server
 
-`tools/build_server/taku.sh` is the entry. It syncs `~/android/lineage-taku` with `repo --reference ~/android/lineage` and refuses to use the release tree as the destination. It does not call `release.sh` or `publish_release.sh`.
+Start with `bash tools/build_server/taku.sh --preflight` on the build host. This syncs and prepares the separate source tree, stages dependencies, runs lunch and checks the resolved product. It stops before compilation. The script requires Python 3.11+, Git LFS, repo, Node 22.18+ and npx. Plain `taku.sh` proceeds to a full build and needs separate approval.
+
+The gate checks the Taku product, hardened userdebug flag, signing path, security dates, HOME package, module selection and Scout policy directory. Android imports inherited products after parsing the parent. The generated Core include repeats the policy filter after generic Taku directories have been appended. Compiling both sets would duplicate policy declarations. A temporary signing link is removed on exit. A pre-existing signing directory must resolve to the release directory.
+
+
+`tools/build_server/taku.sh` is the entry. It syncs `~/android/lineage-taku` with `repo init --reference ~/android/lineage` and refuses to use the release tree as the destination. It does not call `release.sh` or `publish_release.sh`.
 
 Before sync it checks free space on the destination filesystem: 120 GiB when `~/android/lineage-taku/.repo` does not exist yet, 20 GiB on a later run. `--reference` shares git objects with the release tree. The working tree is still a full checkout. `SCOUT_TAKU_MIN_FREE_GB` overrides the floor.
 
@@ -87,7 +92,7 @@ The test build is signed with the same Scout release keys as the current user bu
 - `PLATFORM_SECURITY_PATCH` is `2026-12-01` (the `cp2a` flag in `vendor/lineage` at `1bde002f`)
 - `VENDOR_SECURITY_PATCH` is `2026-10-01` (device `BoardConfig.mk`)
 
-It unsets `PLATFORM_SECURITY_PATCH` before lunch so a shell override cannot move the patch level. Those two dates, plus the release keys, are what make an inactive-slot flash able to share `/data` with the current Scout install. The fingerprint is different on purpose. Do not publish the zip, and do not sideload it as a Scout OTA.
+It unsets `PLATFORM_SECURITY_PATCH` before lunch so a shell override cannot move the patch level. Matching keys and patch levels cannot guarantee access to encrypted data or a safe rollback. Virtual A/B slots share userdata. Snapshot state, AVB rollback indices, package signatures, and database migrations all matter. The fingerprint is different on purpose. Do not publish the zip, and do not sideload it as a Scout OTA.
 
 ## Inputs that are not in the Taku git tree
 
@@ -115,7 +120,19 @@ What the default image does not have:
 - on-device ASR and TTS (English and Chinese Zipformer, Kokoro), the audio bridge, and Live Talk's bundled weights
 - the Taku keyboard (`org.agentos.inputmethod`, fcitx5) and its JNI sidecars
 
-`system/assistant/out/reply-assets` is created empty. Taku fills it with `node system/agent-app/scripts/export-reply-contract.ts` after `system/agent-app` has its npm dependencies. That script is not a download with a checksum, and this fetch does not run `npm ci`. The assistant package still builds. The native reply-contract JSON is absent until that command is run.
+The runtime needs the assistant reply contract. The fetcher runs the pinned exporter in a temporary npm workspace with npm 11.11.0 and lifecycle scripts disabled. npm 10 rejects this lock. The generated JSON must match the expected SHA-256. A verified cached copy can be reused. Soong skips the Taku test fixtures, which define a second Updater, and any existing agent node_modules.
+
+The fetcher stages ARM64 compilers, libraries and notices with Taku’s `image/app-kit-native.py`. The archive and each extracted file are verified. For an offline cache use `TAKU_APP_KIT_ARCHIVE` pointing at the matching toolchain archive.
+
+## Host regression checks
+
+Run from the bring-up repository with a JDK on PATH. Set `SCOUT_TAKU_SOURCE` to the pinned Taku checkout to include the Updater integration test. It fetches the Updater pin in a temporary repository, checks application and repeat verification, runs the receiver harness and rejects source drift.
+
+```sh
+SCOUT_TAKU_SOURCE="$HOME/android/lineage-taku/vendor/taku" python3 -m unittest discover -s tools/tests
+```
+
+The shell tests use a simulated lunch and temporary dummy keys. The standalone Core makefile check covers package and policy filtering. Only the build host can verify the resolved Android product and generated images.
 
 ## What a real build or a phone has to prove
 
@@ -123,6 +140,8 @@ What the default image does not have:
 - Soong for Launcher3, Settings, Updater, and Taku's `Android.bp` with the overlays from the device branch.
 - One `lineage.updater.uri` in `product/etc/build.prop`, and it is the localhost URL.
 - Stock `lineage_scout` from the release tree is unchanged. This tree is not that build.
-- Inactive-slot boot against the current install: same keys, same patch levels, encrypted `/data` still unlocks.
+- Before any phone test, verify a restorable backup and a recovery route to the installed release. Check snapshot state, partition sizes, signed images and rollback metadata. Require explicit approval before flashing or rebooting.
+- Check SELinux enforcing, authenticated ADB, `ro.debuggable=0`, no placeholder packages, a working keyboard and no public OTA feed. Exercise HOME, Recents, assistant replies, app installation and lock/unlock before adding accounts.
+- Recheck charging with control disabled and with a limit, idle drain, doze and fingerprint unlock. Keep the previous Scout measurements for comparison.
 - On device: IMS/VoLTE, Moto camera, Dolby, ScoutDrop, 90 Hz, `SCOUT_CSOT_HDR` still opt-in, and the gated Launcher and Settings behavior with `ro.scout.taku=true`.
 - The default image has no on-device ASR/TTS and no Taku keyboard. Those return only with `SCOUT_TAKU_AUDIO=true` or `SCOUT_TAKU_IME=true` and the sealed local builds.

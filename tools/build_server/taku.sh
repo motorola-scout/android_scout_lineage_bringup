@@ -3,11 +3,14 @@
 # The release flow is tools/build_server/pipeline.sh. This hub has no candidate.sh.
 # Do not call release.sh or publish_release.sh. Do not write ~/release/gapps.
 #
-# Flash plan: sign with the same vendor/lineage-priv release keys as the current
-# Scout build, and keep platform patch 2026-12-01 and vendor patch 2026-10-01.
-# That is what lets this userdebug build boot from the inactive slot and share
-# /data. The fingerprint still differs (A171VCH.41-15-taku); the keys do not.
+# Signing and patch parity alone do not prove data or rollback compatibility.
 set -euo pipefail
+
+case "$*" in
+  "") preflight=false ;;
+  --preflight) preflight=true ;;
+  *) echo "Usage: $0 [--preflight]" >&2; exit 2 ;;
+esac
 
 hub=$(cd "$(dirname "$0")/../.." && pwd)
 export SRC="${SRC:-$HOME/android/lineage-taku}"
@@ -18,6 +21,12 @@ export SCOUT_TAKU_IME="${SCOUT_TAKU_IME:-false}"
 export SCOUT_SCOUTDROP="${SCOUT_SCOUTDROP:-true}"
 export BUILD_USERNAME=bhupendra BUILD_HOSTNAME=scout-build
 unset WITH_ADB_INSECURE SELINUX_IGNORE_NEVERALLOWS PLATFORM_SECURITY_PATCH
+unset SCOUT_CSOT_HDR OUT_DIR OUT_DIR_COMMON_BASE ANDROID_BUILD_TOP
+SRC=$(realpath -m "$SRC")
+RELEASE_SRC=$(realpath -m "$RELEASE_SRC")
+for flag in "$SCOUT_TAKU_AUDIO" "$SCOUT_TAKU_IME"; do
+  [[ "$flag" == true || "$flag" == false ]] || { echo "Expected true or false" >&2; exit 2; }
+done
 
 parent=$(dirname "$SRC")
 mkdir -p "$parent"
@@ -41,18 +50,6 @@ if [[ ! -f "$RELEASE_SRC/vendor/lineage-priv/keys/releasekey.pk8" ||
 fi
 
 bash "$hub/tools/taku/sync.sh"
-keys="$SRC/vendor/lineage-priv"
-if [[ -L "$keys" && -f "$keys/keys/releasekey.pk8" ]]; then
-  :
-elif [[ -d "$keys" && ! -L "$keys" && -f "$keys/keys/releasekey.pk8" ]]; then
-  :
-elif [[ -e "$keys" || -L "$keys" ]]; then
-  echo "vendor/lineage-priv at $keys is not the Scout release keys" >&2
-  exit 1
-else
-  ln -s "$RELEASE_SRC/vendor/lineage-priv" "$keys"
-  echo "Linked $keys -> $RELEASE_SRC/vendor/lineage-priv"
-fi
 fetch_args=()
 if [[ "$SCOUT_TAKU_AUDIO" == true ]]; then
   fetch_args+=(--audio)
@@ -79,23 +76,64 @@ if grep -E '^[^#]*worker[.]taku[.]ai|^[^#]*motorola-scout/ota' "$prop" "$product
   echo "Taku product still names a public OTA server" >&2
   exit 1
 fi
-if [[ ! -f vendor/lineage-priv/keys/releasekey.pk8 || ! -f vendor/lineage-priv/keys/keys.mk ]]; then
-  echo "Copy the Scout release keys into vendor/lineage-priv/keys before this build." >&2
-  exit 1
+keys="$SRC/vendor/lineage-priv"
+linked=false
+keepalive=false
+cleanup() {
+  if $linked && [[ -L "$keys" && "$(readlink "$keys")" == "$RELEASE_SRC/vendor/lineage-priv" ]]; then
+    unlink "$keys"
+  fi
+  if $keepalive; then sudo rm -f /var/lib/scout-keepalive; fi
+}
+trap cleanup EXIT
+if [[ -e "$keys" || -L "$keys" ]]; then
+  if [[ ! "$keys" -ef "$RELEASE_SRC/vendor/lineage-priv" ]]; then
+    echo "Unexpected signing directory at $keys" >&2
+    exit 1
+  fi
+else
+  ln -s "$RELEASE_SRC/vendor/lineage-priv" "$keys"
+  linked=true
 fi
 
-sudo touch /var/lib/scout-keepalive
 release=$(sed -n 's/^aosp_target_release=//p' vendor/lineage/vars/aosp_target_release)
 [[ "$release" == cp2a ]]
+# Android shell functions read optional variables without defaults.
+set +u
 # shellcheck disable=SC1091
 source build/envsetup.sh
 lunch "lineage_scout_taku-${release}-userdebug"
-if [[ "$(get_build_var TARGET_BUILD_VARIANT)" != userdebug ||
+if [[ "$(get_build_var TARGET_PRODUCT)" != lineage_scout_taku ||
+      "$(get_build_var PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG)" != true ||
+      "$(get_build_var TARGET_BUILD_VARIANT)" != userdebug ||
       "$(get_build_var DEFAULT_SYSTEM_DEV_CERTIFICATE)" != vendor/lineage-priv/keys/releasekey ||
       "$(get_build_var PLATFORM_SECURITY_PATCH)" != 2026-12-01 ||
       "$(get_build_var VENDOR_SECURITY_PATCH)" != 2026-10-01 ]]; then
   echo "Expected userdebug, the Scout release key, platform patch 2026-12-01, and vendor patch 2026-10-01." >&2
   exit 1
 fi
-echo "Signing with the Scout release key. Platform patch 2026-12-01. Not an OTA."
+packages=" $(get_build_var PRODUCT_PACKAGES) "
+policy=" $(get_build_var SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS) "
+props=" $(get_build_var PRODUCT_SYSTEM_EXT_PROPERTIES) "
+for module in TakuAgent TakuAssistant taku-appkit-native-tools FrameworksResScoutTaku SystemUIResScoutTaku; do
+  [[ "$packages" == *" $module "* ]] || { echo "Missing $module" >&2; exit 1; }
+done
+for pair in "TakuAudioEngine:$SCOUT_TAKU_AUDIO" "TakuInputMethod:$SCOUT_TAKU_IME"; do
+  present=false
+  if [[ "$packages" == *" ${pair%:*} "* ]]; then present=true; fi
+  [[ "$present" == "${pair#*:}" ]] || { echo "Unexpected package selection: $pair" >&2; exit 1; }
+done
+if [[ "$policy" != *" device/motorola/scout/sepolicy/taku/private "* ||
+      "$policy" == *" vendor/taku/image/"* ||
+      "$props" != *" ro.scout.taku=true "* ||
+      "$props" != *" ro.taku.home.package=org.agentos.agent "* ]]; then
+  echo "Unexpected Scout Taku policy or HOME configuration" >&2
+  exit 1
+fi
+echo "Scout Taku product configuration verified."
+if $preflight; then exit 0; fi
+if [[ ! -e /var/lib/scout-keepalive ]]; then
+  sudo touch /var/lib/scout-keepalive
+  keepalive=true
+fi
 mka bacon

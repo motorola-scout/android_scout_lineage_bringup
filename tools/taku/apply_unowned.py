@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Apply the two Taku patches whose repos are not Scout forks.
+"""Apply Taku and Scout patches to upstream checkouts.
 
 frameworks/base and Launcher3 are committed by lanes 2 and 3. external/bash and
 packages/modules/Permission stay at the Taku contract commits, so the patch
@@ -59,8 +59,10 @@ def _apply_files(repo, patch, files, revision, apply, label):
         states.append(current == entry['afterSha256'])
     if any(states) and not all(states):
         raise SystemExit(f'{label}: partially applied')
+    # Reverse checks re-add upstream whitespace (including a gradient tag in
+    # Updater). The digest checks above already require exact original bytes.
     if all(states):
-        _git(repo, 'apply', '--reverse', '--check', '--whitespace=error', str(patch))
+        _git(repo, 'apply', '--reverse', '--check', '--whitespace=nowarn', str(patch))
         return 'present'
     if head != revision and not _ancestor(repo, revision):
         raise SystemExit(f'{label}: expected {revision}, found {head}')
@@ -71,7 +73,7 @@ def _apply_files(repo, patch, files, revision, apply, label):
     for entry in files:
         if _digest(repo / entry['path']) != entry['afterSha256']:
             raise SystemExit(f'{label}: result differs for {entry["path"]}')
-    _git(repo, 'apply', '--reverse', '--check', '--whitespace=error', str(patch))
+    _git(repo, 'apply', '--reverse', '--check', '--whitespace=nowarn', str(patch))
     _commit(repo, files, label)
     return 'applied'
 
@@ -110,7 +112,7 @@ def _reject_feed(repo):
 
 
 def apply_updater_patches(taku_root, source_root, apply):
-    """Integrity, then v12 branding. Settings branding stays on Lane 3's branch."""
+    """Apply integrity, v12 branding and Scout stale-broadcast handling in order."""
     taku_root = Path(taku_root)
     source_root = Path(source_root)
     integrity = json.loads((taku_root / 'image/updater/manifest.json').read_text())
@@ -131,13 +133,49 @@ def apply_updater_patches(taku_root, source_root, apply):
     if _digest(brand_patch) != updater['patchSha256']:
         raise SystemExit('Updater branding patch bytes differ')
     repo = source_root / 'packages/apps/Updater'
+    # The Scout fix only touches UpdaterService, disjoint from both Taku
+    # patches. Keep byte checks on the older pinned base and on repeat runs.
+    scout_patch, = (Path(__file__).resolve().parents[2] /
+                    'patches/lineage-24.0/packages_apps_Updater').glob('0001-*.patch')
+    service = [{
+        'path': 'app/src/main/java/org/lineageos/updater/controller/UpdaterService.java',
+        'beforeSha256': '35efdade51abd2c654da941863a28c74554f317488e16e57daac7cda036c6e0a',
+        'afterSha256': 'c35c20f2faa79d30c7cd66daa26b8df76cd261b7de0209ee64797b80f13779a4',
+    }]
+    # Branding updates two integrity outputs. On reruns their final bytes are
+    # verified by the branding contract, so only check the remaining integrity
+    # files here. The full integrity patch cannot reverse through branding.
+    branded = {row['path']: row for row in updater['files']}
+    integrity_files = integrity['files']
+    overlaps = [row for row in integrity_files if row['path'] in branded]
+    for row in overlaps:
+        if row['afterSha256'] != branded[row['path']]['beforeSha256']:
+            raise SystemExit('Updater patch chain mismatch: ' + row['path'])
+    if overlaps and all((repo / row['path']).is_file() and
+                        _digest(repo / row['path']) == branded[row['path']]['afterSha256']
+                        for row in overlaps):
+        for row in integrity_files:
+            if row['path'] in branded:
+                continue
+            path = repo / row['path']
+            if path.is_symlink() or not path.is_file() or _digest(path) != row['afterSha256']:
+                raise SystemExit('Updater integrity output changed: ' + row['path'])
+        integrity_files = None
     pending = []
     for label, patch, files, revision in (
-            ('updater-download-integrity', integrity_patch, integrity['files'],
+            ('updater-download-integrity', integrity_patch, integrity_files,
              integrity['upstreamCommit']),
-            ('updater-v12', brand_patch, updater['files'], updater['upstreamCommit'])):
+            ('updater-v12', brand_patch, updater['files'], updater['upstreamCommit']),
+            ('scout-stale-status', scout_patch, service, integrity['upstreamCommit'])):
+        if files is None:
+            print(f'{label}: present (branded)')
+            continue
         state = _apply_files(repo, patch, files, revision, apply, label)
         if state == 'pending':
+            # Branding depends on integrity outputs. Its before-hashes cannot
+            # be checked yet when inspecting a pristine checkout.
+            if label == 'updater-download-integrity':
+                raise SystemExit('Updater integrity pending, rerun with --apply')
             pending.append(label)
         else:
             print(f'{label}: {state}')
