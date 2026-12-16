@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  lineage_scout_taku only. tools/taku/sync.sh copies this next to scout.xml.
+  The release tree copies scout.xml alone. The filename must stay scout_taku.xml
+  so repo loads it after scout.xml and these removes see the Scout projects.
+  Branch taku-on-scout does not exist until lanes 2-4 push it. Sync fails until then.
+-->
+<manifest>
+  <!-- Taku OS itself: Core, Island, lock screen, agent services, and the ten scripts. -->
+  <project path="vendor/taku" name="Taku-OS/taku-os" remote="github" revision="1e7d2b265e6e19915cddaa6c0c5d8246e426937b" upstream="refs/heads/main" />
+
+  <!-- No motorola-scout fork. Pinned to the commits the Taku contracts already name. -->
+  <extend-project name="LineageOS/android_external_bash" path="external/bash" revision="1094f161361ad75af92c968da680f2f5b3cf752b" upstream="refs/heads/lineage-24.0" />
+  <extend-project name="LineageOS/android_packages_modules_Permission" path="packages/modules/Permission" revision="cdbbb94284627e3876c1c5a5591c619d3687de7b" upstream="refs/heads/lineage-24.0" />
+  <!-- Scout's extend-project stays in scout.xml. This variant rewinds Updater to Taku's base. -->
+  <remove-project name="LineageOS/android_packages_apps_Updater" />
+  <project path="packages/apps/Updater" name="LineageOS/android_packages_apps_Updater" remote="github" revision="6d50e0bf1b16fe7bca818375a3e734f4959e2e57" upstream="refs/heads/lineage-24.0" />
+
+  <!-- Forks other lanes edit. Branch from the scout.xml revision, then add commits. -->
+  <remove-project name="android_frameworks_base" />
+  <project path="frameworks/base" name="android_frameworks_base" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
+  <remove-project name="android_packages_apps_Launcher3" />
+  <project path="packages/apps/Launcher3" name="android_packages_apps_Launcher3" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
+  <remove-project name="android_packages_apps_Settings" />
+  <project path="packages/apps/Settings" name="android_packages_apps_Settings" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
+  <remove-project name="android_device_motorola_scout" />
+  <project path="device/motorola/scout" name="android_device_motorola_scout" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
+  <remove-project name="android_device_lineage_sepolicy" />
+  <project path="device/lineage/sepolicy" name="android_device_lineage_sepolicy" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
+</manifest>
