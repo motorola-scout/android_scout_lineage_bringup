@@ -69,8 +69,9 @@ def validate():
                     continue
                 if item.attrib.get('remote') != 'scout':
                     raise SystemExit(f'{path} must use the scout remote or a pinned github commit')
-                if revision != 'taku-on-scout':
-                    raise SystemExit(f'{path} revision must be taku-on-scout')
+                head = branch_pins().get(path, {}).get('head', '')
+                if len(head) != 40 or revision != head:
+                    raise SystemExit(f'{path} revision must be the pinned taku-on-scout head {head}')
                 if item.attrib.get('upstream') != 'refs/heads/taku-on-scout':
                     raise SystemExit(f'{path} upstream must be refs/heads/taku-on-scout')
                 del open_removes[name]

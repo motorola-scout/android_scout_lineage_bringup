@@ -3,7 +3,8 @@
   lineage_scout_taku only. tools/taku/sync.sh copies this next to scout.xml.
   The release tree copies scout.xml alone. The filename must stay scout_taku.xml
   so repo loads it after scout.xml and these removes see the Scout projects.
-  Branch taku-on-scout does not exist until lanes 2-4 push it. Sync fails until then.
+  device/lineage/sepolicy stays on the scout.xml pin. There is no taku-on-scout
+  branch in android_device_lineage_sepolicy; Taku policy is in the device tree.
 -->
 <manifest>
   <!-- Taku OS itself: Core, Island, lock screen, agent services, and the ten scripts. -->
@@ -16,15 +17,13 @@
   <remove-project name="LineageOS/android_packages_apps_Updater" />
   <project path="packages/apps/Updater" name="LineageOS/android_packages_apps_Updater" remote="github" revision="6d50e0bf1b16fe7bca818375a3e734f4959e2e57" upstream="refs/heads/lineage-24.0" />
 
-  <!-- Forks other lanes edit. Branch from the scout.xml revision, then add commits. -->
+  <!-- Forks. revision is the taku-on-scout tip checked on 2026-12-16. upstream is that branch. -->
   <remove-project name="android_frameworks_base" />
-  <project path="frameworks/base" name="android_frameworks_base" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
+  <project path="frameworks/base" name="android_frameworks_base" remote="scout" revision="4ce5c0c0546ab505a8740ce664d8fa554d3fe868" upstream="refs/heads/taku-on-scout" />
   <remove-project name="android_packages_apps_Launcher3" />
-  <project path="packages/apps/Launcher3" name="android_packages_apps_Launcher3" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
+  <project path="packages/apps/Launcher3" name="android_packages_apps_Launcher3" remote="scout" revision="426ac70c4f898ff1c394063298fab018056cf88c" upstream="refs/heads/taku-on-scout" />
   <remove-project name="android_packages_apps_Settings" />
-  <project path="packages/apps/Settings" name="android_packages_apps_Settings" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
+  <project path="packages/apps/Settings" name="android_packages_apps_Settings" remote="scout" revision="dab727e640df8daa6219c44bf01ad0fdf0ee5082" upstream="refs/heads/taku-on-scout" />
   <remove-project name="android_device_motorola_scout" />
-  <project path="device/motorola/scout" name="android_device_motorola_scout" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
-  <remove-project name="android_device_lineage_sepolicy" />
-  <project path="device/lineage/sepolicy" name="android_device_lineage_sepolicy" remote="scout" revision="taku-on-scout" upstream="refs/heads/taku-on-scout" />
+  <project path="device/motorola/scout" name="android_device_motorola_scout" remote="scout" revision="a62287e323dd760894b89efe7a5465dc2a005be3" upstream="refs/heads/taku-on-scout" />
 </manifest>

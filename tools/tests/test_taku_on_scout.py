@@ -14,6 +14,7 @@ import prepare_scout as prepare
 from taku.apply_unowned import apply_unowned
 from taku.check_manifest import validate
 from taku.contracts import load
+from taku.fetch_inputs import product_filters, require_public, write_audio_stubs, write_filters, write_ime_stubs
 
 
 HUB = Path(__file__).resolve().parents[2]
@@ -42,7 +43,7 @@ class ManifestTest(unittest.TestCase):
         result = validate()
         self.assertEqual(set(result['branches']), {
             'frameworks/base', 'packages/apps/Launcher3', 'packages/apps/Settings',
-            'device/motorola/scout', 'device/lineage/sepolicy'})
+            'device/motorola/scout'})
         document = load()
         self.assertEqual([row['name'] for row in document['scripts']], [
             'apply-home-policy.py',
@@ -76,9 +77,25 @@ class ManifestTest(unittest.TestCase):
         manifest = (HUB / 'manifest/scout_taku.xml').read_text()
         self.assertNotIn('112299c', manifest)
         self.assertNotIn('dd22028', manifest)
-        for path in ('device/motorola/scout', 'frameworks/base'):
-            self.assertIn(f'path="{path}" name=', manifest)
-            self.assertIn('revision="taku-on-scout"', manifest)
+        self.assertNotIn('path="device/lineage/sepolicy"', manifest)
+        self.assertNotIn('revision="taku-on-scout"', manifest)
+        document = load()
+        heads = {row['path']: row['head'] for row in document['commits'] if row.get('head')}
+        self.assertEqual(set(heads), {
+            'frameworks/base', 'packages/apps/Launcher3', 'packages/apps/Settings',
+            'device/motorola/scout'})
+        for path, head in heads.items():
+            self.assertIn(f'path="{path}"', manifest)
+            self.assertIn(f'revision="{head}"', manifest)
+        sepolicy = next(row for row in document['commits'] if row['path'] == 'device/lineage/sepolicy')
+        self.assertEqual(sepolicy['pin'], 'unchanged')
+        self.assertEqual(sepolicy['revision'], 'a1ff788616e92fc6c27ca51dee010c0b69004288')
+        sync = (HUB / 'tools/taku/sync.sh').read_text()
+        build = (HUB / 'tools/build_server/taku.sh').read_text()
+        self.assertIn('--reference="$release"', sync)
+        self.assertIn('SCOUT_TAKU_MIN_FREE_GB', build)
+        self.assertIn('ln -s "$RELEASE_SRC/vendor/lineage-priv"', build)
+        self.assertIn('fetch_inputs.py', build)
 
 
 class OverrideTest(unittest.TestCase):
@@ -252,3 +269,42 @@ class IntegrateScriptTest(unittest.TestCase):
         self.assertIn('apply-recents-patches.py is a no-op', result.stdout)
         self.assertIn('apply-product-branding.py is a no-op', result.stdout)
         self.assertNotIn('git apply', script.read_text())
+
+
+class FetchInputTest(unittest.TestCase):
+    def test_public_lock_rejects_credentials_and_missing_urls(self):
+        require_public({'credentialFilesIncluded': False, 'assets': [
+            {'path': 'a', 'url': 'https://example.test/a'}]})
+        with self.assertRaisesRegex(SystemExit, 'credential'):
+            require_public({'credentialFilesIncluded': True, 'assets': []})
+        with self.assertRaisesRegex(SystemExit, 'public https'):
+            require_public({'assets': [{'path': 'secret', 'url': ''}]})
+
+    def test_opt_out_makefile_drops_audio_and_ime(self):
+        text = product_filters(True, True)
+        self.assertIn('filter-out TakuAudioEngine', text)
+        self.assertIn('filter-out TakuInputMethod', text)
+        self.assertNotIn('PRODUCT_COPY_FILES', text)
+        self.assertIn('SCOUT_TAKU_AUDIO=true', text)
+
+    def test_stubs_and_makefile_are_written(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        lock = {
+            'path': 'system/inputmethod/prebuilt/TakuInputMethod.apk',
+            'jni': [{'path': 'system/inputmethod/jni/prebuilt/arm64-v8a/libFcitx5Core.so'}],
+        }
+        (root / 'system/inputmethod').mkdir(parents=True)
+        (root / 'system/inputmethod/rom-input-lock.json').write_text(json.dumps(lock))
+        write_audio_stubs(root)
+        write_ime_stubs(root)
+        write_filters(root, True, True)
+        self.assertTrue((root / 'system/audio-engine/prebuilt/TakuAudioEngine.apk').is_file())
+        self.assertTrue((root / 'system/audio-engine/prebuilt/Android.bp').is_file())
+        self.assertIn('taku-audio-v-voices',
+                      (root / 'system/audio-engine/prebuilt/Android.bp').read_text())
+        self.assertTrue((root / 'system/inputmethod/jni/prebuilt/arm64-v8a/libFcitx5Core.so').is_file())
+        makefile = (root / 'system/audio-engine/models/rom-files.mk').read_text()
+        self.assertIn('filter-out TakuAudioEngine', makefile)
+        self.assertNotIn('PRODUCT_COPY_FILES', makefile)

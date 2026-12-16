@@ -21,6 +21,7 @@
       "path": "frameworks/base",
       "repo": "motorola-scout/android_frameworks_base",
       "revision": "3b02d0b67532f84340582d449d3147c47898d8ce",
+      "head": "4ce5c0c0546ab505a8740ce664d8fa554d3fe868",
       "pin": "ancestor",
       "branch": "taku-on-scout",
       "hubPatches": "0015-0017"
@@ -29,6 +30,7 @@
       "path": "packages/apps/Launcher3",
       "repo": "motorola-scout/android_packages_apps_Launcher3",
       "revision": "27e0908946d1a241a10dc4658fd63eaa9648d8e4",
+      "head": "426ac70c4f898ff1c394063298fab018056cf88c",
       "pin": "ancestor",
       "branch": "taku-on-scout"
     },
@@ -36,6 +38,7 @@
       "path": "packages/apps/Settings",
       "repo": "motorola-scout/android_packages_apps_Settings",
       "revision": "fbb1997d63a590ff10231118b99b5c63dbc73e9e",
+      "head": "dab727e640df8daa6219c44bf01ad0fdf0ee5082",
       "pin": "ancestor",
       "branch": "taku-on-scout"
     },
@@ -43,6 +46,7 @@
       "path": "device/motorola/scout",
       "repo": "motorola-scout/android_device_motorola_scout",
       "revision": "873b36bc1fa7cc474a812c6b5a42e88897c7f506",
+      "head": "a62287e323dd760894b89efe7a5465dc2a005be3",
       "pin": "ancestor",
       "branch": "taku-on-scout"
     },
@@ -50,8 +54,8 @@
       "path": "device/lineage/sepolicy",
       "repo": "motorola-scout/android_device_lineage_sepolicy",
       "revision": "a1ff788616e92fc6c27ca51dee010c0b69004288",
-      "pin": "ancestor",
-      "branch": "taku-on-scout"
+      "pin": "unchanged",
+      "note": "No taku-on-scout branch. Taku policy is device/motorola/scout/sepolicy/taku/private. scout.xml keeps this pin."
     },
     {
       "path": "device/mediatek/sepolicy_vndr",

@@ -11,12 +11,56 @@ set -euo pipefail
 
 hub=$(cd "$(dirname "$0")/../.." && pwd)
 export SRC="${SRC:-$HOME/android/lineage-taku}"
+export RELEASE_SRC="${RELEASE_SRC:-$HOME/android/lineage}"
 export SCOUT_TAKU=true
+export SCOUT_TAKU_AUDIO="${SCOUT_TAKU_AUDIO:-false}"
+export SCOUT_TAKU_IME="${SCOUT_TAKU_IME:-false}"
 export SCOUT_SCOUTDROP="${SCOUT_SCOUTDROP:-true}"
 export BUILD_USERNAME=bhupendra BUILD_HOSTNAME=scout-build
 unset WITH_ADB_INSECURE SELINUX_IGNORE_NEVERALLOWS PLATFORM_SECURITY_PATCH
 
+parent=$(dirname "$SRC")
+mkdir -p "$parent"
+free_bytes=$(df -B1 --output=avail "$parent" | tail -n 1 | tr -d ' ')
+if [[ -d "$SRC/.repo" ]]; then
+  need_gb=${SCOUT_TAKU_MIN_FREE_GB:-20}
+else
+  # --reference shares git objects. The working tree is still a full checkout.
+  need_gb=${SCOUT_TAKU_MIN_FREE_GB:-120}
+fi
+free_gb=$((free_bytes / 1024 / 1024 / 1024))
+echo "Free space on $parent: ${free_gb} GiB (need ${need_gb} GiB before sync)"
+if (( free_bytes < need_gb * 1024 * 1024 * 1024 )); then
+  echo "Not enough free disk for $SRC. Set SCOUT_TAKU_MIN_FREE_GB to override." >&2
+  exit 1
+fi
+if [[ ! -f "$RELEASE_SRC/vendor/lineage-priv/keys/releasekey.pk8" ||
+      ! -f "$RELEASE_SRC/vendor/lineage-priv/keys/keys.mk" ]]; then
+  echo "Scout release keys are missing under $RELEASE_SRC/vendor/lineage-priv" >&2
+  exit 1
+fi
+
 bash "$hub/tools/taku/sync.sh"
+keys="$SRC/vendor/lineage-priv"
+if [[ -L "$keys" && -f "$keys/keys/releasekey.pk8" ]]; then
+  :
+elif [[ -d "$keys" && ! -L "$keys" && -f "$keys/keys/releasekey.pk8" ]]; then
+  :
+elif [[ -e "$keys" || -L "$keys" ]]; then
+  echo "vendor/lineage-priv at $keys is not the Scout release keys" >&2
+  exit 1
+else
+  ln -s "$RELEASE_SRC/vendor/lineage-priv" "$keys"
+  echo "Linked $keys -> $RELEASE_SRC/vendor/lineage-priv"
+fi
+fetch_args=()
+if [[ "$SCOUT_TAKU_AUDIO" == true ]]; then
+  fetch_args+=(--audio)
+fi
+if [[ "$SCOUT_TAKU_IME" == true ]]; then
+  fetch_args+=(--ime)
+fi
+python3 "$hub/tools/taku/fetch_inputs.py" "$SRC/vendor/taku" "${fetch_args[@]}"
 cd "$SRC"
 
 product=device/motorola/scout/lineage_scout_taku.mk

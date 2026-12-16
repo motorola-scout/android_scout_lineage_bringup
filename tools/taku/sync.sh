@@ -12,17 +12,26 @@ if [[ -d "$release" && "$(realpath "$src")" == "$(realpath "$release")" ]]; then
   exit 1
 fi
 
+reference=()
+if [[ -d "$release" ]]; then
+  reference=(--reference="$release")
+  echo "Using repo --reference $release"
+else
+  echo "No release tree at $release; repo will not use --reference" >&2
+fi
+
 python3 "$hub/tools/taku/check_manifest.py"
 python3 "$hub/tools/taku/check_contracts.py"
 
 cd "$src"
 if [[ ! -d .repo ]]; then
-  repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs --no-clone-bundle
+  repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs --no-clone-bundle \
+    "${reference[@]}"
 fi
 mkdir -p .repo/local_manifests
 cp "$hub/manifest/scout.xml" .repo/local_manifests/scout.xml
 cp "$hub/manifest/scout_taku.xml" .repo/local_manifests/scout_taku.xml
-repo sync -c -d -j"${JOBS:-8}" --no-tags --optimized-fetch
+repo sync -c -d -j"${JOBS:-8}" --no-tags --optimized-fetch "${reference[@]}"
 git -C vendor/motorola/scout lfs pull
 python3 "$hub/tools/prepare_scout_taku.py" "$src" --apply
 bash "$hub/tools/taku/integrate.sh"
