@@ -1,0 +1,173 @@
+{
+  "schema": "scout.taku-contracts/1",
+  "approach": "fork-commits",
+  "lunch": "lineage_scout_taku-cp2a-userdebug",
+  "product": "lineage_scout_taku",
+  "productMakefile": "device/motorola/scout/lineage_scout_taku.mk",
+  "makeFlag": "SCOUT_TAKU",
+  "productVersion": "1.4.4",
+  "updaterUri": "http://127.0.0.1:9/scout-taku-no-ota",
+  "platformSecurityPatch": "2026-12-01",
+  "vendorSecurityPatch": "2026-10-01",
+  "releaseCertificate": "vendor/lineage-priv/keys/releasekey",
+  "commits": [
+    {
+      "path": "vendor/taku",
+      "repo": "Taku-OS/taku-os",
+      "revision": "1e7d2b265e6e19915cddaa6c0c5d8246e426937b",
+      "pin": "exact"
+    },
+    {
+      "path": "frameworks/base",
+      "repo": "motorola-scout/android_frameworks_base",
+      "revision": "3b02d0b67532f84340582d449d3147c47898d8ce",
+      "head": "817ab0bee7d7c52bc338e2b0ffc905d06dd5b8fb",
+      "pin": "ancestor",
+      "branch": "taku-on-scout",
+      "hubPatches": "0015-0017"
+    },
+    {
+      "path": "packages/apps/Launcher3",
+      "repo": "motorola-scout/android_packages_apps_Launcher3",
+      "revision": "27e0908946d1a241a10dc4658fd63eaa9648d8e4",
+      "head": "426ac70c4f898ff1c394063298fab018056cf88c",
+      "pin": "ancestor",
+      "branch": "taku-on-scout"
+    },
+    {
+      "path": "packages/apps/Settings",
+      "repo": "motorola-scout/android_packages_apps_Settings",
+      "revision": "fbb1997d63a590ff10231118b99b5c63dbc73e9e",
+      "head": "dab727e640df8daa6219c44bf01ad0fdf0ee5082",
+      "pin": "ancestor",
+      "branch": "taku-on-scout"
+    },
+    {
+      "path": "device/motorola/scout",
+      "repo": "motorola-scout/android_device_motorola_scout",
+      "revision": "873b36bc1fa7cc474a812c6b5a42e88897c7f506",
+      "head": "319972ed7dc2e8db6245d0543d65dd32135c638c",
+      "pin": "ancestor",
+      "branch": "taku-on-scout"
+    },
+    {
+      "path": "device/lineage/sepolicy",
+      "repo": "motorola-scout/android_device_lineage_sepolicy",
+      "revision": "a1ff788616e92fc6c27ca51dee010c0b69004288",
+      "pin": "unchanged",
+      "note": "No taku-on-scout branch. Taku policy is device/motorola/scout/sepolicy/taku/private. scout.xml keeps this pin."
+    },
+    {
+      "path": "device/mediatek/sepolicy_vndr",
+      "repo": "LineageOS/android_device_mediatek_sepolicy_vndr",
+      "revision": "7768689a093f4559d17a3152e84311f1716237f1",
+      "pin": "unchanged",
+      "note": "No motorola-scout fork. scout.xml keeps this LineageOS pin. Lane 4 cannot push taku-on-scout here."
+    },
+    {
+      "path": "external/bash",
+      "repo": "LineageOS/android_external_bash",
+      "revision": "1094f161361ad75af92c968da680f2f5b3cf752b",
+      "pin": "exact"
+    },
+    {
+      "path": "packages/modules/Permission",
+      "repo": "LineageOS/android_packages_modules_Permission",
+      "revision": "cdbbb94284627e3876c1c5a5591c619d3687de7b",
+      "pin": "exact"
+    },
+    {
+      "path": "packages/apps/Updater",
+      "repo": "LineageOS/android_packages_apps_Updater",
+      "revision": "6d50e0bf1b16fe7bca818375a3e734f4959e2e57",
+      "pin": "exact",
+      "note": "Rewound from the Scout extend-project. download-integrity then updater-v12. The feed URL is not taken from those patches."
+    },
+    {
+      "path": "lineage-sdk",
+      "repo": "LineageOS/android_lineage-sdk",
+      "revision": "68ee4b71803d1d9174604ac2ecd58dd73a6d5457",
+      "pin": "unchanged"
+    },
+    {
+      "role": "taku-upstream",
+      "repo": "LineageOS/android_frameworks_base",
+      "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
+      "pin": "contract-only"
+    },
+    {
+      "role": "taku-upstream",
+      "repo": "LineageOS/android_packages_apps_Launcher3",
+      "revision": "818f72b74e6f914cbca2b465776d6d20f960ee87",
+      "pin": "contract-only"
+    },
+    {
+      "path": "packages/apps/Aperture",
+      "pin": "skipped",
+      "note": "Scout keeps the Moto camera. Do not apply image/aperture/menu-capture.patch."
+    }
+  ],
+  "scripts": [
+    {
+      "order": 1,
+      "name": "apply-home-policy.py",
+      "patch": "image/home/framework-home.patch",
+      "also": "image/home/role-home.patch",
+      "repos": ["frameworks/base", "packages/modules/Permission"]
+    },
+    {
+      "order": 2,
+      "name": "apply-launcher-patches.py",
+      "patch": "image/launcher/nav-handle-double-tap.patch",
+      "repos": ["packages/apps/Launcher3"]
+    },
+    {
+      "order": 3,
+      "name": "apply-recents-patches.py",
+      "patch": "image/recents/taku-recents.patch",
+      "repos": ["packages/apps/Launcher3"]
+    },
+    {
+      "order": 4,
+      "name": "apply-display-audio-patch.py",
+      "patch": "image/display-audio/dedicated-display-mute.patch",
+      "repos": ["frameworks/base"]
+    },
+    {
+      "order": 5,
+      "name": "apply-display-power-patch.py",
+      "patch": "image/display-power/independent-display-group.patch",
+      "repos": ["frameworks/base"]
+    },
+    {
+      "order": 6,
+      "name": "apply-system-uid-cli-patch.py",
+      "patch": "image/system-uid-cli/system-uid-cli-package.patch",
+      "repos": ["frameworks/base"]
+    },
+    {
+      "order": 7,
+      "name": "apply-bash-getcwd-patch.py",
+      "patch": "image/bash-getcwd/bash-getcwd.patch",
+      "repos": ["external/bash"]
+    },
+    {
+      "order": 8,
+      "name": "apply-localapp-install-policy.py",
+      "patch": null,
+      "repos": ["frameworks/base"]
+    },
+    {
+      "order": 9,
+      "name": "apply-island-patches.py",
+      "patch": "image/island/systemui-probe.patch",
+      "repos": ["frameworks/base"]
+    },
+    {
+      "order": 10,
+      "name": "apply-lockscreen-patches.py",
+      "patch": "image/lockscreen/systemui-lockscreen.patch",
+      "repos": ["frameworks/base"]
+    }
+  ]
+}

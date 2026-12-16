@@ -47,6 +47,32 @@ def file_hash(stream):
     return digest.hexdigest()
 
 
+def series_patches(path):
+    first, last = SERIES[path]
+    folder = PATCHES / path.replace('/', '_')
+    patches = []
+    for n in range(first, last + 1):
+        patch, = folder.glob(f'{n:04d}-*.patch')
+        patches.append(str(patch))
+    return patches
+
+
+def _require_branch_series(repo, path, revision, head):
+    # taku-on-scout owns this project. The hub series must already be a
+    # commit on that branch, with the same tree prepare would produce.
+    first, last = SERIES[path]
+    if head == revision:
+        raise SystemExit(
+            f'{path}: taku-on-scout is still {revision}. Commit hub patches '
+            f'{first:04d}-{last:04d} on that branch before preparing.')
+    target = expected_tree(repo, revision, series_patches(path))
+    trees = set(git(repo, 'log', '--format=%T', f'{revision}..{head}').split())
+    if target not in trees:
+        raise SystemExit(
+            f'{path}: hub patch tree {target} is not reachable from HEAD. '
+            f'Commit patches {first:04d}-{last:04d} unchanged, then add later commits.')
+
+
 def verify_vendor(vendor):
     # The worktree can appear clean even if it only contains LFS pointers.
     for line in (vendor / '.gitattributes').read_text().splitlines():
@@ -62,12 +88,22 @@ def verify_vendor(vendor):
                    cwd=vendor / 'scoutdrop', check=True)
 
 
-def prepare(root, apply):
+def prepare(root, apply, branch_overrides=None, replacements=None):
+    # branch_overrides are taku-on-scout checkouts. replacements are Scout pins
+    # the Taku manifest swaps for a different commit. The release path passes
+    # neither, so scout.xml behavior is unchanged.
+    branch_overrides = set(branch_overrides or ())
+    replacements = dict(replacements or {})
     manifest = ET.parse(HUB / 'manifest/scout.xml')
     pins = {item.attrib['path']: item.attrib['revision']
             for item in manifest.getroot() if item.tag in ('project', 'extend-project')}
     if SERIES.keys() - pins.keys():
         raise SystemExit('Patch target missing from manifest')
+    unknown = (branch_overrides | set(replacements)) - pins.keys()
+    if unknown:
+        raise SystemExit('Override missing from manifest: ' + ', '.join(sorted(unknown)))
+    if branch_overrides & set(replacements):
+        raise SystemExit('A project cannot be both a branch override and a replacement')
     pending = []
     for path, revision in pins.items():
         repo = root / path
@@ -76,13 +112,27 @@ def prepare(root, apply):
         if git(repo, 'status', '--porcelain', '--untracked-files=no'):
             raise SystemExit(f'{path}: tracked files changed, preserve local edits before preparing')
         head = git(repo, 'rev-parse', 'HEAD')
+        if path in replacements:
+            expected = replacements[path]
+            if head != expected:
+                try:
+                    git(repo, 'merge-base', '--is-ancestor', expected, 'HEAD')
+                except subprocess.CalledProcessError as error:
+                    raise SystemExit(
+                        f'{path}: expected {expected} or a descendant, found {head}') from error
+            continue
+        if path in branch_overrides:
+            try:
+                git(repo, 'merge-base', '--is-ancestor', revision, 'HEAD')
+            except subprocess.CalledProcessError as error:
+                raise SystemExit(
+                    f'{path}: Scout pin {revision} is not an ancestor of {head}. '
+                    'Branch taku-on-scout from that pin.') from error
+            if path in SERIES:
+                _require_branch_series(repo, path, revision, head)
+            continue
         if path in SERIES:
-            first, last = SERIES[path]
-            folder = PATCHES / path.replace('/', '_')
-            patches = []
-            for n in range(first, last + 1):
-                patch, = folder.glob(f'{n:04d}-*.patch')
-                patches.append(str(patch))
+            patches = series_patches(path)
             target = expected_tree(repo, revision, patches)
             if head == revision:
                 # expected_tree applied the series in order. A plain --check
