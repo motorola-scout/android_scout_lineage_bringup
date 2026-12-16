@@ -34,6 +34,12 @@ mkdir -p .repo/local_manifests
 cp "$hub/manifest/scout.xml" .repo/local_manifests/scout.xml
 cp "$hub/manifest/scout_taku.xml" .repo/local_manifests/scout_taku.xml
 repo sync -c -d -j"${JOBS:-8}" --no-tags --optimized-fetch
+for fork in device/motorola/scout frameworks/base packages/apps/Launcher3 packages/apps/Settings; do
+  if [[ -f "$(git -C "$fork" rev-parse --git-dir)/shallow" ]]; then
+    remote=$(git -C "$fork" remote | head -n1)
+    git -C "$fork" fetch --deepen=32 "$remote" taku-on-scout --quiet || true
+  fi
+done
 git -C vendor/motorola/scout lfs pull
 python3 "$hub/tools/prepare_scout_taku.py" "$src" --apply
 bash "$hub/tools/taku/integrate.sh"
