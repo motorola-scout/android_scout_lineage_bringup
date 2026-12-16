@@ -27,7 +27,7 @@ python3 "$hub/tools/taku/check_contracts.py"
 
 cd "$src"
 if [[ ! -d .repo ]]; then
-  repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs --no-clone-bundle \
+  repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --depth=1 --git-lfs --no-clone-bundle \
     "${reference[@]}"
 fi
 mkdir -p .repo/local_manifests
