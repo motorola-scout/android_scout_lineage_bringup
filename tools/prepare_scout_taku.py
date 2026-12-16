@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prepare the Taku variant. The release prepare path does not call this."""
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -36,12 +37,26 @@ def _require_heads(root):
             raise SystemExit(f'{path}: expected {row["head"]}, found {head}')
 
 
-def prepare_taku(root, apply):
+def fetch_ancestors(root):
+    """Fetch bounded history only when a shallow fork cannot prove its Scout base."""
+    for path, row in branch_pins().items():
+        repo = root / path
+        if prepare_scout.git(repo, 'rev-parse', '--is-shallow-repository') != 'true':
+            continue
+        check = ['git', '-C', repo, 'merge-base', '--is-ancestor', row['revision'], 'HEAD']
+        if subprocess.run(check, stderr=subprocess.DEVNULL).returncode:
+            prepare_scout.git(repo, 'fetch', '--no-tags', '--deepen=32', 'scout', row['head'])
+            subprocess.run(check, check=True)
+
+
+def prepare_taku(root, apply, fetch=False):
     manifest = validate()
     # vendor/taku stays at the pinned commit. The other exact pins are patched
     # and committed, so later runs are descendants of those commits.
     _require_exact(root, {'vendor/taku': exact_pins()['vendor/taku']})
     _require_heads(root)
+    if fetch:
+        fetch_ancestors(root)
     updater = by_path()['packages/apps/Updater']['revision']
     prepare_scout.prepare(
         root, apply,
@@ -56,5 +71,7 @@ if __name__ == '__main__':
     parser.add_argument('tree', type=Path)
     parser.add_argument('--apply', action='store_true',
                         help='commit missing release series and apply unowned Taku patches')
+    parser.add_argument('--fetch-ancestors', action='store_true',
+                        help='deepen shallow Taku forks missing their Scout base')
     args = parser.parse_args()
-    prepare_taku(args.tree.resolve(), args.apply)
+    prepare_taku(args.tree.resolve(), args.apply, args.fetch_ancestors)

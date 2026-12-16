@@ -7,9 +7,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HUB = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(HUB / 'tools'))
+import prepare_scout_taku
 from taku.fetch_inputs import isolate_fixtures, write_filters
 
 
@@ -42,6 +44,25 @@ class TakuPreflight(unittest.TestCase):
         self.env['SRC'] = str(self.release / 'nested')
         self.assertNotEqual(subprocess.run(cmd, env=self.env, capture_output=True).returncode, 0)
         self.assertFalse((self.release / 'nested').exists())
+
+    def test_shallow_fork_fetches_only_missing_ancestry(self):
+        origin = self.root / 'origin'
+        git = lambda *args: subprocess.check_output(
+            ['git', '-C', origin, *args], text=True).strip()
+        origin.mkdir()
+        git('init', '-q')
+        for i in range(36):
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                'commit', '--allow-empty', '-qm', str(i))
+        repo = self.src / 'nested/fork'
+        git('clone', '-q', '--depth=1', '-o', 'scout', origin.as_uri(), repo)
+        pins = {'nested/fork': {'revision': git('rev-parse', 'HEAD~2'),
+                                'head': git('rev-parse', 'HEAD')}}
+        with patch.object(prepare_scout_taku, 'branch_pins', return_value=pins):
+            prepare_scout_taku.fetch_ancestors(self.src)
+            self.assertTrue((repo / '.git/shallow').exists())
+            git('-C', repo, 'remote', 'remove', 'scout')
+            prepare_scout_taku.fetch_ancestors(self.src)
 
     def test_core_filters_are_repeatable(self):
         mk = self.put('taku/system/audio-engine/models/rom-files.mk', 'PRODUCT_COPY_FILES += model\n')
