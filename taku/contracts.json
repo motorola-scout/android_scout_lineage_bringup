@@ -21,7 +21,7 @@
       "path": "frameworks/base",
       "repo": "motorola-scout/android_frameworks_base",
       "revision": "3b02d0b67532f84340582d449d3147c47898d8ce",
-      "head": "4ce5c0c0546ab505a8740ce664d8fa554d3fe868",
+      "head": "817ab0bee7d7c52bc338e2b0ffc905d06dd5b8fb",
       "pin": "ancestor",
       "branch": "taku-on-scout",
       "hubPatches": "0015-0017"
@@ -46,7 +46,7 @@
       "path": "device/motorola/scout",
       "repo": "motorola-scout/android_device_motorola_scout",
       "revision": "873b36bc1fa7cc474a812c6b5a42e88897c7f506",
-      "head": "a62287e323dd760894b89efe7a5465dc2a005be3",
+      "head": "319972ed7dc2e8db6245d0543d65dd32135c638c",
       "pin": "ancestor",
       "branch": "taku-on-scout"
     },

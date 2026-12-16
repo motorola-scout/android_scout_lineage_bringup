@@ -4,7 +4,7 @@ DO NOT MERGE. This variant is `lineage_scout_taku`, built from its own tree. It 
 
 The product makefile is not in this hub. Lane 4 owns it:
 
-`device/motorola/scout/lineage_scout_taku.mk` on `android_device_motorola_scout` `taku-on-scout` ([draft PR 3](https://github.com/motorola-scout/android_device_motorola_scout/pull/3)). The manifest pins that branch's tip `a62287e323dd760894b89efe7a5465dc2a005be3`.
+`device/motorola/scout/lineage_scout_taku.mk` on `android_device_motorola_scout` `taku-on-scout` ([draft PR 3](https://github.com/motorola-scout/android_device_motorola_scout/pull/3)). The manifest pins that branch's tip `319972ed7dc2e8db6245d0543d65dd32135c638c`.
 
 ## Approach
 
@@ -38,10 +38,10 @@ These four forks are pinned to the `taku-on-scout` tip checked on 2026-12-16. `u
 
 | Path | Remote | Ancestor in scout.xml | Pinned head |
 | --- | --- | --- | --- |
-| `frameworks/base` | `motorola-scout/android_frameworks_base` | `3b02d0b67532f84340582d449d3147c47898d8ce` | `4ce5c0c0546ab505a8740ce664d8fa554d3fe868` |
+| `frameworks/base` | `motorola-scout/android_frameworks_base` | `3b02d0b67532f84340582d449d3147c47898d8ce` | `817ab0bee7d7c52bc338e2b0ffc905d06dd5b8fb` |
 | `packages/apps/Launcher3` | `motorola-scout/android_packages_apps_Launcher3` | `27e0908946d1a241a10dc4658fd63eaa9648d8e4` | `426ac70c4f898ff1c394063298fab018056cf88c` |
 | `packages/apps/Settings` | `motorola-scout/android_packages_apps_Settings` | `fbb1997d63a590ff10231118b99b5c63dbc73e9e` | `dab727e640df8daa6219c44bf01ad0fdf0ee5082` |
-| `device/motorola/scout` | `motorola-scout/android_device_motorola_scout` | `873b36bc1fa7cc474a812c6b5a42e88897c7f506` | `a62287e323dd760894b89efe7a5465dc2a005be3` |
+| `device/motorola/scout` | `motorola-scout/android_device_motorola_scout` | `873b36bc1fa7cc474a812c6b5a42e88897c7f506` | `319972ed7dc2e8db6245d0543d65dd32135c638c` |
 
 `device/lineage/sepolicy` stays the Scout pin `a1ff788616e92fc6c27ca51dee010c0b69004288` from `scout.xml`. `motorola-scout/android_device_lineage_sepolicy` has no `taku-on-scout` branch. Lane 4 put the Taku policy in `device/motorola/scout/sepolicy/taku/private` and left the shared repo alone. `device/mediatek/sepolicy_vndr` stays the LineageOS pin `7768689a093f4559d17a3152e84311f1716237f1`. This hub does not create either repo.
 
@@ -145,3 +145,12 @@ The shell tests use a simulated lunch and temporary dummy keys. The standalone C
 - Recheck charging with control disabled and with a limit, idle drain, doze and fingerprint unlock. Keep the previous Scout measurements for comparison.
 - On device: IMS/VoLTE, Moto camera, Dolby, ScoutDrop, 90 Hz, `SCOUT_CSOT_HDR` still opt-in, and the gated Launcher and Settings behavior with `ro.scout.taku=true`.
 - The default image has no on-device ASR/TTS and no Taku keyboard. Those return only with `SCOUT_TAKU_AUDIO=true` or `SCOUT_TAKU_IME=true` and the sealed local builds.
+
+### Camera alignment check
+
+On Scout at 1220 × 2712, verify the Taku product overlay exposes a circular
+path centred on (610, 52) with radius 44 px. This uses Motorola's protection
+drawable as a reference. The default vendor overlay still supplies the layout
+rectangle (565, 0)–(655, 128). Check both in `adb shell dumpsys window displays`
+after boot. Inspect the compact capsule on the unlocked status bar and lock
+screen against the physical hole and check rotation and expanded cards.
