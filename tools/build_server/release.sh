@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build the Scout user OTA and stage its matching images for qualification.
 set -e
+hub=$(cd "$(dirname "$0")/../.." && pwd)
 bash "$(dirname "$0")/fixbuild.sh"
 out=${OUT_DIR:-out}
 out="$out/target/product/scout"
@@ -21,4 +22,5 @@ done
   cd "$release_dir"
   sha256sum "$filename" boot.img init_boot.img vendor_boot.img dtbo.img vbmeta.img > SHA256SUMS
 )
+python3 "$hub/tools/verify_ota_images.py" "$release_dir"
 echo "$(date -u +%FT%TZ) RELEASE STAGED $filename" >> ~/scout_build/BUILD_STATUS
